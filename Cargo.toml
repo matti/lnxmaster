@@ -1,0 +1,20 @@
+[package]
+name = "lnxmaster"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-config: one command applies opinionated Linux desktop settings"
+repository = "https://github.com/matti/lnxmaster"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"
+panic = "abort"
