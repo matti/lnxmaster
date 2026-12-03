@@ -88,7 +88,7 @@ pub fn format(value: &Value) -> Result<String> {
         Value::Int(i) => Ok(i.to_string()),
         Value::Uint(u) => Ok(u.to_string()),
         Value::Float(x) if x.is_finite() => Ok(format!("{x:?}")),
-        Value::Float(x) => Err(Error(format!("epäkelpo liukuluku: {x}"))),
+        Value::Float(x) => Err(Error(format!("invalid float: {x}"))),
         Value::Str(s) => {
             let mut out = String::with_capacity(s.len() + 2);
             out.push('\'');
@@ -105,7 +105,7 @@ pub fn format(value: &Value) -> Result<String> {
             out.push('\'');
             Ok(out)
         }
-        Value::Unsupported(raw) => Err(Error(format!("arvotyyppiä ei voi kirjoittaa: {raw}"))),
+        Value::Unsupported(raw) => Err(Error(format!("value type cannot be written: {raw}"))),
     }
 }
 

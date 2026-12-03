@@ -5,28 +5,28 @@ use lnxmaster::report;
 use lnxmaster::settings::SETTINGS;
 use std::process::ExitCode;
 
-/// Säätää tämän Linux-työpöydän valmiiksi lnxmasterin sisäänrakennetuilla asetuksilla.
+/// Configures this Linux desktop with lnxmaster's built-in settings.
 ///
-/// Ilman argumentteja kaikki asetukset otetaan käyttöön nykyiselle
-/// käyttäjälle. Ajon voi toistaa turvallisesti. Mitään ei tarvitse konfiguroida.
+/// With no arguments, every setting is applied for the current user.
+/// Safe to re-run (idempotent). Nothing to configure.
 #[derive(Parser)]
 #[command(
     version,
-    override_usage = "lnxmaster [VALINNAT]",
+    override_usage = "lnxmaster [OPTIONS]",
     disable_help_flag = true,
     disable_version_flag = true,
-    help_template = "{about-with-newline}\nKäyttö: {usage}\n\nValinnat:\n{options}"
+    help_template = "{about-with-newline}\nUsage: {usage}\n\nOptions:\n{options}"
 )]
 struct Cli {
-    /// Näytä mitä muuttuisi, kirjoittamatta mitään.
+    /// Show what would change without writing anything.
     #[arg(short = 'n', long)]
     dry_run: bool,
 
-    /// Näytä tämä ohje.
+    /// Show this help message.
     #[arg(short, long, action = ArgAction::Help)]
     help: Option<bool>,
 
-    /// Näytä versio.
+    /// Show version.
     #[arg(short = 'V', long, action = ArgAction::Version)]
     version: Option<bool>,
 }

@@ -17,15 +17,15 @@ pub enum Value {
 }
 
 impl Value {
-    /// Finnish name of the value's type, used when a change also changes the type.
-    pub fn type_name_fi(&self) -> &str {
+    /// English name of the value's type, used when a change also changes the type.
+    pub fn type_name(&self) -> &str {
         match self {
-            Value::Bool(_) => "totuusarvo",
-            Value::Int(_) => "kokonaisluku",
-            Value::Uint(_) => "etumerkitön kokonaisluku",
-            Value::Float(_) => "liukuluku",
-            Value::Str(_) => "merkkijono",
-            Value::Unsupported(_) => "tuntematon tyyppi",
+            Value::Bool(_) => "boolean",
+            Value::Int(_) => "integer",
+            Value::Uint(_) => "unsigned integer",
+            Value::Float(_) => "float",
+            Value::Str(_) => "string",
+            Value::Unsupported(_) => "unknown type",
         }
     }
 
@@ -43,8 +43,8 @@ impl Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Value::Bool(true) => f.write_str("tosi"),
-            Value::Bool(false) => f.write_str("epätosi"),
+            Value::Bool(true) => f.write_str("true"),
+            Value::Bool(false) => f.write_str("false"),
             Value::Int(i) => write!(f, "{i}"),
             Value::Uint(u) => write!(f, "{u}"),
             Value::Float(x) => write!(f, "{x:?}"),
@@ -75,9 +75,9 @@ mod tests {
     }
 
     #[test]
-    fn display_is_finnish() {
-        assert_eq!(Value::Bool(true).to_string(), "tosi");
-        assert_eq!(Value::Bool(false).to_string(), "epätosi");
+    fn display_is_english() {
+        assert_eq!(Value::Bool(true).to_string(), "true");
+        assert_eq!(Value::Bool(false).to_string(), "false");
         assert_eq!(Value::Uint(225).to_string(), "225");
         assert_eq!(Value::Float(1.5).to_string(), "1.5");
         assert_eq!(

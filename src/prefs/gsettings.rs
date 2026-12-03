@@ -40,9 +40,9 @@ impl GSettings {
 
         let output = cmd.output().map_err(|err| {
             if err.kind() == ErrorKind::NotFound {
-                Error("gsettings-komentoa ei löytynyt (asenna glib2 / libglib2.0-bin)".into())
+                Error("gsettings command not found (install glib2 / libglib2.0-bin)".into())
             } else {
-                Error(format!("gsettings-komennon ajo epäonnistui: {err}"))
+                Error(format!("failed to run gsettings: {err}"))
             }
         })?;
 
@@ -51,10 +51,7 @@ impl GSettings {
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             if stderr.is_empty() {
-                Err(Error(format!(
-                    "gsettings palautti virheen {}",
-                    output.status
-                )))
+                Err(Error(format!("gsettings exited with {}", output.status)))
             } else {
                 Err(Error(stderr))
             }
@@ -75,9 +72,9 @@ impl Prefs for GSettings {
         match self.read(schema, key)? {
             Some(actual) if actual.satisfies(value) => Ok(()),
             Some(actual) => Err(Error(format!(
-                "kirjoitus ei jäänyt voimaan (arvo lukiessa: {actual})"
+                "write did not take effect (read back: {actual})"
             ))),
-            None => Err(Error("kirjoitus ei jäänyt voimaan (arvo puuttuu)".into())),
+            None => Err(Error("write did not take effect (value missing)".into())),
         }
     }
 }

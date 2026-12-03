@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// A failed read or write, with a Finnish message for the report.
+/// A failed read or write, with a human-readable message for the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
 

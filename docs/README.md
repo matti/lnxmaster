@@ -19,17 +19,17 @@ lnxmaster --dry-run  # (-n) show what would change, write nothing
 lnxmaster --help
 ```
 
-Running it again is safe: settings already in place are reported as `ennallaan`.
+Running it again is safe: settings already in place are reported as `unchanged`.
 
 ## Output
 
-One line per setting, in Finnish:
+One line per setting:
 
 ```
-ennallaan  org.gnome.desktop.peripherals.keyboard repeat = tosi  - Näppäintoisto päällä
-muutettu   org.gnome.desktop.peripherals.keyboard delay: 500 -> 225  - Viive ennen toistoa: 225 ms (GNOMEn oletus 500 ms)
-muuttuisi  org.gnome.desktop.peripherals.keyboard repeat-interval: 30 -> 25  - Näppäimen toistoväli: 25 ms (GNOMEn oletus 30 ms)
-VIRHE      <schema> <key>: <reason>  - <description>
+unchanged    org.gnome.desktop.peripherals.keyboard repeat = true  - Key repeat enabled
+changed      org.gnome.desktop.peripherals.keyboard delay: 500 -> 225  - Delay before repeat: 225 ms (GNOME default 500 ms)
+would change org.gnome.desktop.peripherals.keyboard repeat-interval: 30 -> 25  - Key repeat interval: 25 ms (GNOME default 30 ms)
+ERROR        <schema> <key>: <reason>  - <description>
 ```
 
 Types are shown only when a change also changes the stored type. After the lines comes a summary

@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install GSettings schemas for integration test
-        run: sudo apt-get update && sudo apt-get install -y libglib2.0-bin gsettings-desktop-schemas
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-bin gsettings-desktop-schemas gnome-settings-daemon-common
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

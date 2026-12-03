@@ -12,7 +12,7 @@ case "$arch" in
 x86_64 | amd64) asset="lnxmaster-x86_64-linux" ;;
 aarch64 | arm64) asset="lnxmaster-aarch64-linux" ;;
 *)
-	echo "Arkkitehtuuria ei tueta: $arch" >&2
+	echo "Unsupported architecture: $arch" >&2
 	exit 1
 	;;
 esac
@@ -20,17 +20,17 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-echo "Ladataan lnxmaster ($arch)..."
+echo "Downloading lnxmaster ($arch)..."
 curl -fsSL "$base/$asset" -o "$tmp/$asset"
 curl -fsSL "$base/$asset.sha256" -o "$tmp/$asset.sha256"
 (cd "$tmp" && sha256sum -c "$asset.sha256" >/dev/null) || {
-	echo "Tarkistussumma ei täsmää, asennus keskeytetty." >&2
+	echo "Checksum mismatch, aborting install." >&2
 	exit 1
 }
 
 mkdir -p "$bin_dir"
 install -m 755 "$tmp/$asset" "$bin_dir/lnxmaster"
-echo "Asennettu: $bin_dir/lnxmaster"
+echo "Installed: $bin_dir/lnxmaster"
 
 case ":$PATH:" in
 *":$bin_dir:"*) ;;
@@ -38,7 +38,7 @@ case ":$PATH:" in
 	# shellcheck disable=SC2016 # written literally into ~/.profile
 	line='export PATH="$HOME/.local/bin:$PATH"'
 	grep -qsxF "$line" "$HOME/.profile" || printf '\n%s\n' "$line" >>"$HOME/.profile"
-	echo "Lisätty $bin_dir PATHiin (~/.profile), voimassa uusissa terminaaleissa."
+	echo "Added $bin_dir to PATH (~/.profile); takes effect in new terminals."
 	;;
 esac
 

@@ -117,28 +117,28 @@ mod tests {
             key: "repeat",
             value: Bool(true),
             effect: Immediate,
-            description_fi: "a",
+            description: "a",
         },
         Setting {
             schema: KB,
             key: "delay",
             value: Uint(225),
             effect: Immediate,
-            description_fi: "b",
+            description: "b",
         },
         Setting {
             schema: IFACE,
             key: "flag",
             value: Bool(false),
             effect: RelaunchApps,
-            description_fi: "c",
+            description: "c",
         },
         Setting {
             schema: IFACE,
             key: "session-opt",
             value: Int(1),
             effect: Relogin,
-            description_fi: "d",
+            description: "d",
         },
     ];
 

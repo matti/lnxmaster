@@ -5,6 +5,7 @@ use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{GSettings, Prefs};
 use lnxmaster::settings::SETTINGS;
 use lnxmaster::value::Value;
+use std::borrow::Cow;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,6 +64,33 @@ fn gsettings_keyfile_round_trip_and_idempotency() {
             .read("org.gnome.desktop.peripherals.keyboard", "repeat")
             .unwrap(),
         Some(Value::Bool(true))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.desktop.peripherals.touchpad",
+                "disable-while-typing"
+            )
+            .unwrap(),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.power",
+                "sleep-inactive-ac-type"
+            )
+            .unwrap(),
+        Some(Value::Str(Cow::Borrowed("nothing")))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.power",
+                "sleep-inactive-battery-type"
+            )
+            .unwrap(),
+        Some(Value::Str(Cow::Borrowed("nothing")))
     );
 
     // Running again is a no-op: every entry is unchanged.

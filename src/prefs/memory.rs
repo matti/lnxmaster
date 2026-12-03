@@ -30,14 +30,14 @@ impl MemoryPrefs {
 impl Prefs for MemoryPrefs {
     fn read(&self, schema: &str, key: &str) -> Result<Option<Value>> {
         if self.failing_reads.contains(key) {
-            return Err(Error(format!("simuloitu lukuvirhe: {key}")));
+            return Err(Error(format!("simulated read error: {key}")));
         }
         Ok(self.get(schema, key).cloned())
     }
 
     fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()> {
         if self.failing_keys.contains(key) {
-            return Err(Error(format!("simuloitu virhe: {key}")));
+            return Err(Error(format!("simulated error: {key}")));
         }
         self.writes += 1;
         self.values
