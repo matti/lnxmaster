@@ -1,13 +1,13 @@
 use clap::{ArgAction, Parser};
 use lnxmaster::apply::{Mode, apply};
-use lnxmaster::prefs::GSettings;
+use lnxmaster::prefs::SystemPrefs;
 use lnxmaster::report;
 use lnxmaster::settings::SETTINGS;
 use std::process::ExitCode;
 
 /// Configures this Linux desktop with lnxmaster's built-in settings.
 ///
-/// With no arguments, every setting is applied for the current user.
+/// With no arguments, every setting is applied (using sudo if a system-wide sysctl needs changing).
 /// Safe to re-run (idempotent). Nothing to configure.
 #[derive(Parser)]
 #[command(
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     } else {
         Mode::Apply
     };
-    let mut prefs = GSettings::new();
+    let mut prefs = SystemPrefs::new();
     let outcome = apply(&mut prefs, SETTINGS, mode);
 
     for entry in &outcome.entries {

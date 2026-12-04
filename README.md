@@ -1,8 +1,8 @@
 # lnxmaster
 
 One command that configures a fresh Linux desktop (GNOME): fast key repeat, responsive touchpad,
-and no automatic suspend, with no config file and no questions. The Linux counterpart to
-[macmaster](https://github.com/matti/macmaster).
+no automatic suspend, and higher inotify limits, with no config file and no questions. The Linux
+counterpart to [macmaster](https://github.com/matti/macmaster).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/matti/lnxmaster/main/install.sh | sh

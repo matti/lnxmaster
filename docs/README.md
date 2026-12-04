@@ -44,9 +44,12 @@ setting requires it).
 ## How it works
 
 - Settings are a static table in `src/settings.rs` (see `adding-a-setting.md`).
-- Each value is read with `gsettings get <schema> <key>`, parsed from GVariant text format
+- Each GSettings value is read with `gsettings get <schema> <key>`, parsed from GVariant text format
   (`src/gvariant.rs`), compared with `Value::satisfies`, and written with
   `gsettings set <schema> <key> <value>` only if it differs.
+- Each `sysctl` value is read from `/proc/sys/...` (no root needed for reads or `--dry-run`). When a
+  change is needed, `lnxmaster` updates `/etc/sysctl.d/99-lnxmaster.conf` and applies the value live
+  to `/proc/sys/...` (invoking `sudo` if not already root), then reads it back to verify.
 - Each write is read back to catch silently rejected writes (for example dconf system locks).
 - GSettings persists changes to dconf and notifies GNOME Shell / Mutter immediately over D-Bus, so
   keyboard repeat changes apply live without logging out.

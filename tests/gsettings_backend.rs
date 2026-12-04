@@ -2,8 +2,8 @@
 //! `GSETTINGS_BACKEND=keyfile` directory. Never touches the user's real dconf database.
 
 use lnxmaster::apply::{Mode, Status, apply};
-use lnxmaster::prefs::{GSettings, Prefs};
-use lnxmaster::settings::SETTINGS;
+use lnxmaster::prefs::{GSettings, Prefs, Sysctl, SystemPrefs};
+use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
 use std::borrow::Cow;
 use std::fs;
@@ -32,19 +32,33 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn gsettings_keyfile_round_trip_and_idempotency() {
+fn system_backends_round_trip_and_idempotency() {
     let dir = TempDir::new("roundtrip");
-    let mut prefs = GSettings::with_keyfile_dir(&dir.0);
+    let proc_sys = dir.0.join("proc-sys");
+    let sysctl_d = dir.0.join("sysctl.d");
+    let inotify_path = proc_sys.join("fs/inotify/max_user_instances");
+    fs::create_dir_all(inotify_path.parent().unwrap()).expect("create fake proc dir");
+    fs::write(&inotify_path, "128\n").expect("seed fake proc value");
 
-    // Dry-run against fresh keyfile defaults reports changes without writing.
+    let mut prefs = SystemPrefs::with_backends(
+        GSettings::with_keyfile_dir(&dir.0),
+        Sysctl::with_dirs(&proc_sys, &sysctl_d),
+    );
+
+    // Dry-run against fresh defaults reports changes without writing.
     let dry = apply(&mut prefs, SETTINGS, Mode::DryRun);
     assert!(!dry.has_failures(), "dry-run failed: {:?}", dry.entries);
     assert!(
         !dir.0.join("glib-2.0/settings/keyfile").exists(),
         "dry-run must not write keyfile"
     );
+    assert!(
+        !sysctl_d.join("99-lnxmaster.conf").exists(),
+        "dry-run must not write sysctl.d conf"
+    );
+    assert_eq!(fs::read_to_string(&inotify_path).unwrap(), "128\n");
 
-    // Real apply writes settings into the isolated keyfile and reads them back.
+    // Real apply writes settings into the isolated backends and reads them back.
     let first = apply(&mut prefs, SETTINGS, Mode::Apply);
     assert!(!first.has_failures(), "apply failed: {:?}", first.entries);
     assert_eq!(
@@ -91,6 +105,16 @@ fn gsettings_keyfile_round_trip_and_idempotency() {
             )
             .unwrap(),
         Some(Value::Str(Cow::Borrowed("nothing")))
+    );
+    assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "fs.inotify.max_user_instances")
+            .unwrap(),
+        Some(Value::Uint(1024))
+    );
+    assert_eq!(
+        fs::read_to_string(sysctl_d.join("99-lnxmaster.conf")).unwrap(),
+        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\n"
     );
 
     // Running again is a no-op: every entry is unchanged.

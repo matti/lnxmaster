@@ -1,7 +1,8 @@
 # Settings
 
-All settings are stored in GSettings (dconf for the current user) and take effect immediately in
-GNOME over D-Bus.
+Desktop settings are stored in GSettings (dconf for the current user) and take effect immediately in
+GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and persisted in
+`/etc/sysctl.d/99-lnxmaster.conf` (using `sudo` only when a value needs to change).
 
 ## Keyboard (`org.gnome.desktop.peripherals.keyboard`)
 
@@ -23,6 +24,12 @@ GNOME over D-Bus.
 |---|---|---|---|
 | `sleep-inactive-ac-type` | `s` (enum) | `'nothing'` | Never suspend automatically when idle on AC power (GNOME default `'suspend'` after 15 min). Suspending is left to the user. |
 | `sleep-inactive-battery-type` | `s` (enum) | `'nothing'` | Never suspend automatically when idle on battery (GNOME default `'suspend'` after 15 min). Suspending is left to the user (e.g. closing the lid or pressing the power button). |
+
+## Kernel (`sysctl`)
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `fs.inotify.max_user_instances` | `u` (uint64) | `>= 1024` | Maximum inotify instances per user (Linux kernel default `128`). Modern desktops running terminals, IDEs, file watchers and agents easily exceed 128 instances and fail with `Too many open files (os error 24)`. Higher values already configured on the system are left untouched. Persisted in `/etc/sysctl.d/99-lnxmaster.conf` and applied live to `/proc/sys/fs/inotify/max_user_instances`. |
 
 ## Verification on Fedora Linux 45 (Workstation Edition, GNOME Wayland), 2026-12
 

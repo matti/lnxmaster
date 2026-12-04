@@ -19,7 +19,10 @@ fn transition(old: Option<&Value>, new: &Value) -> String {
 pub fn line(e: &Entry) -> String {
     let desired = &e.setting.value;
     let (label, detail) = match &e.status {
-        Status::Unchanged => ("unchanged", format!("{} = {desired}", target(e))),
+        Status::Unchanged => {
+            let actual = e.old.as_ref().unwrap_or(desired);
+            ("unchanged", format!("{} = {actual}", target(e)))
+        }
         Status::WouldChange => (
             "would change",
             format!("{}: {}", target(e), transition(e.old.as_ref(), desired)),
@@ -59,7 +62,7 @@ mod tests {
     use super::*;
     use crate::apply::apply;
     use crate::prefs::memory::MemoryPrefs;
-    use crate::settings::{Effect, Setting};
+    use crate::settings::{Effect, Match, Setting};
 
     const KB: &str = "org.gnome.desktop.peripherals.keyboard";
 
@@ -67,6 +70,7 @@ mod tests {
         schema: KB,
         key: "delay",
         value: Value::Uint(225),
+        matching: Match::Exact,
         effect: Effect::Immediate,
         description: "Delay before repeat: 225 ms",
     }];
@@ -117,6 +121,28 @@ mod tests {
         assert_eq!(
             line(&o.entries[0]),
             "ERROR        org.gnome.desktop.peripherals.keyboard delay: simulated error: delay  - Delay before repeat: 225 ms"
+        );
+    }
+
+    #[test]
+    fn unchanged_at_least_shows_actual_value() {
+        const SYSCTL: &[Setting] = &[Setting {
+            schema: "sysctl",
+            key: "fs.inotify.max_user_instances",
+            value: Value::Uint(1024),
+            matching: Match::AtLeast,
+            effect: Effect::Immediate,
+            description: "Inotify instances per user",
+        }];
+        let mut p = MemoryPrefs::default().with(
+            "sysctl",
+            "fs.inotify.max_user_instances",
+            Value::Uint(2048),
+        );
+        let o = apply(&mut p, SYSCTL, Mode::Apply);
+        assert_eq!(
+            line(&o.entries[0]),
+            "unchanged    sysctl fs.inotify.max_user_instances = 2048  - Inotify instances per user"
         );
     }
 }
