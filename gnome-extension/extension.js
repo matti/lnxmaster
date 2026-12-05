@@ -19,6 +19,38 @@ let pendingRules = new Map();
 const placedWindows = new WeakMap();
 const awaitingMap = new Set();
 
+function tryGetBoolean(keyFile, group, key, fallback) {
+    try {
+        return keyFile.get_boolean(group, key);
+    } catch {
+        return fallback;
+    }
+}
+
+function tryGetInteger(keyFile, group, key) {
+    try {
+        return keyFile.get_integer(group, key);
+    } catch {
+        return null;
+    }
+}
+
+function tryGetString(keyFile, group, key) {
+    try {
+        return keyFile.get_string(group, key).trim();
+    } catch {
+        return '';
+    }
+}
+
+function tryGetStringList(keyFile, group, key) {
+    try {
+        return keyFile.get_string_list(group, key);
+    } catch {
+        return [];
+    }
+}
+
 function loadStartupRules() {
     const rules = new Map();
     const autostartPath = GLib.build_filenamev([GLib.get_user_config_dir(), 'autostart']);
@@ -52,45 +84,21 @@ function loadStartupRules() {
 
             if (!keyFile.has_group(GROUP))
                 continue;
-            if (keyFile.has_key(GROUP, 'Hidden') && keyFile.get_boolean(GROUP, 'Hidden'))
+            if (tryGetBoolean(keyFile, GROUP, 'Hidden', false))
                 continue;
-            if (
-                keyFile.has_key(GROUP, 'X-GNOME-Autostart-enabled') &&
-                !keyFile.get_boolean(GROUP, 'X-GNOME-Autostart-enabled')
-            )
-                continue;
-            if (!keyFile.has_key(GROUP, KEY_WORKSPACE))
+            if (!tryGetBoolean(keyFile, GROUP, 'X-GNOME-Autostart-enabled', true))
                 continue;
 
-            let workspaceNumber = 0;
-            try {
-                workspaceNumber = keyFile.get_integer(GROUP, KEY_WORKSPACE);
-            } catch {
-                continue;
-            }
-            if (workspaceNumber < 1)
+            const workspaceNumber = tryGetInteger(keyFile, GROUP, KEY_WORKSPACE);
+            if (workspaceNumber === null || workspaceNumber < 1)
                 continue;
 
-            let appId = '';
-            if (keyFile.has_key(GROUP, KEY_APP_ID)) {
-                try {
-                    appId = keyFile.get_string(GROUP, KEY_APP_ID).trim();
-                } catch {
-                    appId = '';
-                }
-            }
-
+            const appId = tryGetString(keyFile, GROUP, KEY_APP_ID);
             const wmClasses = new Set();
-            if (keyFile.has_key(GROUP, KEY_WM_CLASSES)) {
-                try {
-                    for (const cls of keyFile.get_string_list(GROUP, KEY_WM_CLASSES)) {
-                        const lower = cls.trim().toLowerCase();
-                        if (lower)
-                            wmClasses.add(lower);
-                    }
-                } catch {
-                    // Ignore malformed WM class lists; desktopId and appId still match.
-                }
+            for (const cls of tryGetStringList(keyFile, GROUP, KEY_WM_CLASSES)) {
+                const lower = cls.trim().toLowerCase();
+                if (lower)
+                    wmClasses.add(lower);
             }
 
             rules.set(name, {
@@ -109,6 +117,8 @@ function loadStartupRules() {
 
 function isEligibleWindow(win) {
     if (!win)
+        return false;
+    if (win.is_override_redirect() || win.is_skip_taskbar())
         return false;
     if (win.get_window_type() !== Meta.WindowType.NORMAL)
         return false;
@@ -148,7 +158,7 @@ function matchPendingRule(win) {
 
 function moveWindowToWorkspace(win, workspaceIndex) {
     const workspaceManager = global.workspace_manager;
-    if (workspaceIndex < 0 || workspaceIndex >= workspaceManager.n_workspaces)
+    if (workspaceIndex < 0 || workspaceIndex >= workspaceManager.get_n_workspaces())
         return;
 
     const target = workspaceManager.get_workspace_by_index(workspaceIndex);
