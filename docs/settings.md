@@ -62,6 +62,14 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `kexec-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog for 30 seconds during `kexec` transitions as well. |
 | `modemmanager-fast-stop` | `b` (bool) | `true` | Cap `ModemManager.service` `TimeoutStopSec=10s` and set `TimeoutStopFailureMode=terminate` so WWAN sleep-preparation timeouts during reboot do not burn 45 seconds and dump a core file. |
 
+## Virtual console (`vconsole`)
+
+Updates `/etc/vconsole.conf` while preserving existing keys (such as `KEYMAP`) and restarts `systemd-vconsole-setup.service` so kernel `fbcon` consoles pick up the font immediately. Skipped automatically when `systemd-vconsole-setup.service` or the configured console font is not installed.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `font` | `s` (string) | `'latarcyrheb-sun32'` | Use the 16x32 `latarcyrheb-sun32` console font instead of Fedora's tiny 8x16 `eurlatgr` so raw kernel `fbcon` (rescue shell, SAK fallback after killing `kmscon`, shutdown screen) stays legible on high-DPI 2.8K/4K panels. |
+
 ## Hardware power management (`udev`)
 
 Hardware-gated udev rules in `/etc/udev/rules.d/` reloaded with `udevadm control --reload-rules` without touching live sysfs attributes (takes effect cleanly on the next reboot). Skipped automatically on machines without matching hardware.

@@ -48,6 +48,7 @@ impl Setting {
 
 pub const SYSCTL_SCHEMA: &str = "sysctl";
 pub const SYSTEMD_SCHEMA: &str = "systemd";
+pub const VCONSOLE_SCHEMA: &str = "vconsole";
 pub const UDEV_SCHEMA: &str = "udev";
 pub const FIREWALL_SCHEMA: &str = "firewall";
 pub const FLATPAK_SCHEMA: &str = "flatpak";
@@ -148,6 +149,22 @@ const fn systemd(
 ) -> Setting {
     Setting {
         schema: SYSTEMD_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn vconsole(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: VCONSOLE_SCHEMA,
         key,
         value,
         matching: Match::Exact,
@@ -311,6 +328,10 @@ pub const SETTINGS: &[Setting] = &[
     systemd("kexec-watchdog", Str(Cow::Borrowed("30s")), Immediate, "Systemd hardware kexec watchdog: 30s"),
     systemd("modemmanager-fast-stop", Bool(true), Immediate, "Cap ModemManager stop timeout to 10s without abort coredump"),
 
+    // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
+    // (rescue shell, SAK fallback, shutdown screen) is legible on high-DPI displays.
+    vconsole("font", Str(Cow::Borrowed("latarcyrheb-sun32")), Immediate, "Virtual console font: latarcyrheb-sun32 (16x32 HiDPI fallback font)"),
+
     // Hardware power-management quirks (auto-skipped when matching hardware is absent):
     // - Intel DesignWare I2C hosting Sensel haptic touchpad can lock up with controller timed out
     //   across runtime suspend / D3cold transitions.
@@ -436,6 +457,10 @@ mod tests {
         let sensel = find(UDEV_SCHEMA, "sensel-i2c-no-runtime-pm");
         assert_eq!(sensel.value, Bool(true));
         assert_eq!(sensel.effect, Reboot);
+
+        let vc_font = find(VCONSOLE_SCHEMA, "font");
+        assert_eq!(vc_font.value, Str(Cow::Borrowed("latarcyrheb-sun32")));
+        assert_eq!(vc_font.effect, Immediate);
     }
 
     #[test]

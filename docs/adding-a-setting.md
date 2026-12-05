@@ -27,9 +27,12 @@ set `schema: SYSCTL_SCHEMA`.
 Fields:
 
 - `schema`: GSettings schema ID (for example `org.gnome.desktop.peripherals.keyboard`),
-  `SYSCTL_SCHEMA` (`"sysctl"`) for a kernel parameter, `FLATPAK_SCHEMA` (`"flatpak"`) for Flatpak
-  remotes, `FEDORA_CODECS_SCHEMA` (`"fedora-codecs"`) for Fedora multimedia codecs, or
-  `STARTUP_SCHEMA` (`"startup"`) for login autostart apps and workspace placement.
+  `SYSCTL_SCHEMA` (`"sysctl"`) for a kernel parameter, `SYSTEMD_SCHEMA` (`"systemd"`) for systemd
+  drop-ins, `VCONSOLE_SCHEMA` (`"vconsole"`) for `/etc/vconsole.conf`, `UDEV_SCHEMA` (`"udev"`)
+  for hardware-gated udev rules, `FIREWALL_SCHEMA` (`"firewall"`) for `firewalld`,
+  `FLATPAK_SCHEMA` (`"flatpak"`) for Flatpak remotes, `FEDORA_CODECS_SCHEMA` (`"fedora-codecs"`)
+  for Fedora multimedia codecs, or `STARTUP_SCHEMA` (`"startup"`) for login autostart apps and
+  workspace placement.
 - `key`: key name inside that schema (or dotted sysctl key such as `fs.inotify.max_user_instances`).
 - `value`: `Bool`, `Int`, `Uint`, `Float` or `Str(Cow::Borrowed("..."))`. Use the exact schema
   type; check with `gsettings range <schema> <key>` and `gsettings get <schema> <key>`.

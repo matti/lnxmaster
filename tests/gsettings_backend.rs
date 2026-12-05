@@ -4,6 +4,7 @@
 use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{
     FedoraCodecs, Firewall, Flatpak, GSettings, Prefs, Startup, Sysctl, SystemPrefs, Systemd, Udev,
+    Vconsole,
 };
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
@@ -52,6 +53,11 @@ fn system_backends_round_trip_and_idempotency() {
         GSettings::with_keyfile_dir(&dir.0),
         Sysctl::with_dirs(&proc_sys, &sysctl_d),
         Systemd::with_test_env(dir.0.join("systemd"), dir.0.join("no-systemctl")),
+        Vconsole::with_test_env(
+            dir.0.join("vconsole.conf"),
+            vec![dir.0.join("no-consolefonts")],
+            dir.0.join("no-systemctl"),
+        ),
         Udev::with_test_env(
             dir.0.join("no-i2c"),
             dir.0.join("udev-rules"),
