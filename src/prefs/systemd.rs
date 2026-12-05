@@ -19,11 +19,21 @@ const CONF_HEADER: &str = "# Managed by lnxmaster";
 const MODEMMANAGER_UNIT: &str = "ModemManager.service";
 const MODEMMANAGER_TIMEOUT: &str = "10s";
 const MODEMMANAGER_FAILURE_MODE: &str = "terminate";
+const GETTY_TEMPLATE_UNIT: &str = "getty@.service";
+const GETTY_TTY4_UNIT: &str = "getty@tty4.service";
+const KMSCON_TEMPLATE_UNIT: &str = "kmsconvt@.service";
+const KMSCON_TTY3_UNIT: &str = "kmsconvt@tty3.service";
+const KMSCON_TTY4_UNIT: &str = "kmsconvt@tty4.service";
+const BARELAND_VT3_UNIT: &str = "bareland-vt3.service";
 
 #[derive(Debug)]
 pub struct Systemd {
     systemd_etc_dir: PathBuf,
     systemctl_bin: PathBuf,
+    bareland_bin: PathBuf,
+    user: String,
+    home_dir: PathBuf,
+    uid: u32,
     allow_sudo: bool,
 }
 
@@ -35,9 +45,19 @@ impl Default for Systemd {
 
 impl Systemd {
     pub fn new() -> Self {
+        let home_dir = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/root"));
+        let user = std::env::var("USER").unwrap_or_else(|_| "root".into());
+        let uid = current_uid(&home_dir);
+        let bareland_bin = home_dir.join(".local/bin/bareland");
         Self {
             systemd_etc_dir: PathBuf::from(DEFAULT_SYSTEMD_ETC),
             systemctl_bin: PathBuf::from("systemctl"),
+            bareland_bin,
+            user,
+            home_dir,
+            uid,
             allow_sudo: true,
         }
     }
@@ -48,11 +68,31 @@ impl Systemd {
         systemd_etc_dir: impl Into<PathBuf>,
         systemctl_bin: impl Into<PathBuf>,
     ) -> Self {
+        let etc = systemd_etc_dir.into();
         Self {
-            systemd_etc_dir: systemd_etc_dir.into(),
+            bareland_bin: etc.join("no-bareland-bin"),
+            systemd_etc_dir: etc,
             systemctl_bin: systemctl_bin.into(),
+            user: "testuser".into(),
+            home_dir: PathBuf::from("/home/testuser"),
+            uid: 1000,
             allow_sudo: false,
         }
+    }
+
+    /// Configures a test bareland binary path and user identity for `vt3-bareland` tests.
+    pub fn with_bareland_env(
+        mut self,
+        bareland_bin: impl Into<PathBuf>,
+        user: impl Into<String>,
+        home_dir: impl Into<PathBuf>,
+        uid: u32,
+    ) -> Self {
+        self.bareland_bin = bareland_bin.into();
+        self.user = user.into();
+        self.home_dir = home_dir.into();
+        self.uid = uid;
+        self
     }
 
     pub fn system_conf_dropin(&self) -> PathBuf {
@@ -64,6 +104,51 @@ impl Systemd {
             .join("system")
             .join("ModemManager.service.d")
             .join(DROPIN_NAME)
+    }
+
+    pub fn bareland_vt3_unit_path(&self) -> PathBuf {
+        self.systemd_etc_dir.join("system").join(BARELAND_VT3_UNIT)
+    }
+
+    pub fn bareland_vt3_unit_contents(&self) -> String {
+        format!(
+            "{CONF_HEADER}\n\
+[Unit]\n\
+Description=bareland HMI Wayland Compositor on tty3\n\
+After=systemd-user-sessions.service plymouth-quit-wait.service\n\
+Conflicts=getty@tty3.service kmsconvt@tty3.service\n\
+\n\
+[Service]\n\
+Type=simple\n\
+User={user}\n\
+PAMName=login\n\
+TTYPath=/dev/tty3\n\
+TTYReset=yes\n\
+TTYVHangup=yes\n\
+TTYVTDisallocate=yes\n\
+StandardInput=tty\n\
+StandardOutput=journal\n\
+StandardError=journal\n\
+UtmpIdentifier=tty3\n\
+UtmpMode=user\n\
+Environment=HOME={home}\n\
+Environment=PATH={home}/.local/bin:{home}/bin:/usr/local/bin:/usr/bin:/bin\n\
+Environment=XDG_RUNTIME_DIR=/run/user/{uid}\n\
+Environment=XDG_SESSION_TYPE=wayland\n\
+Environment=XDG_CURRENT_DESKTOP=bareland\n\
+Environment=XDG_SESSION_DESKTOP=bareland\n\
+Environment=BARELAND_XKB_LAYOUT=fi\n\
+ExecStart={bin} --backend udev --autostart\n\
+Restart=on-failure\n\
+RestartSec=2\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n",
+            user = self.user,
+            home = self.home_dir.display(),
+            uid = self.uid,
+            bin = self.bareland_bin.display(),
+        )
     }
 
     fn is_installed(&self) -> bool {
@@ -79,6 +164,133 @@ impl Systemd {
                 .lines()
                 .any(|line| line.split_whitespace().next() == Some(unit)),
             _ => false,
+        }
+    }
+
+    fn is_enabled_state(&self, unit: &str) -> Option<String> {
+        let out = Command::new(&self.systemctl_bin)
+            .args(["is-enabled", unit])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if text.is_empty() { None } else { Some(text) }
+    }
+
+    fn is_unit_masked(&self, unit: &str) -> bool {
+        let link = self.systemd_etc_dir.join("system").join(unit);
+        if fs::read_link(&link).is_ok_and(|target| target == Path::new("/dev/null")) {
+            return true;
+        }
+        self.is_enabled_state(unit).as_deref() == Some("masked")
+    }
+
+    fn run_systemctl(&self, args: &[&str]) -> Result<()> {
+        let output = Command::new(&self.systemctl_bin)
+            .args(args)
+            .output()
+            .map_err(|err| Error(format!("failed to run systemctl {}: {err}", args.join(" "))))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if self.allow_sudo && looks_like_permission_error(&stderr) {
+            let status = Command::new("sudo")
+                .arg("--")
+                .arg(&self.systemctl_bin)
+                .args(args)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map_err(|err| Error(format!("failed to run sudo systemctl: {err}")))?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(Error(format!(
+                "sudo systemctl {} exited with {status}",
+                args.join(" ")
+            )));
+        }
+        if stderr.is_empty() {
+            Err(Error(format!(
+                "systemctl {} exited with {}",
+                args.join(" "),
+                output.status
+            )))
+        } else {
+            Err(Error(stderr))
+        }
+    }
+
+    fn apply_vt4_raw_getty(&self) -> Result<()> {
+        let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
+        if !self.allow_sudo {
+            if has_kmscon {
+                let _ = self.run_systemctl(&["disable", "--now", KMSCON_TTY4_UNIT]);
+                self.run_systemctl(&["mask", KMSCON_TTY4_UNIT])?;
+            }
+            return self.run_systemctl(&["enable", "--now", GETTY_TTY4_UNIT]);
+        }
+
+        let script = if has_kmscon {
+            "\"$1\" disable --now kmsconvt@tty4.service >/dev/null 2>&1 || true; \"$1\" mask kmsconvt@tty4.service && \"$1\" enable --now getty@tty4.service"
+        } else {
+            "\"$1\" enable --now getty@tty4.service"
+        };
+        let status = Command::new("sudo")
+            .args(["--", "sh", "-c", script, "_"])
+            .arg(&self.systemctl_bin)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| Error(format!("failed to configure vt4 raw getty via sudo: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
+
+    fn apply_vt3_bareland(&self) -> Result<()> {
+        let unit_path = self.bareland_vt3_unit_path();
+        let unit_dir = unit_path
+            .parent()
+            .ok_or_else(|| Error(format!("invalid unit path: {}", unit_path.display())))?;
+        let contents = self.bareland_vt3_unit_contents();
+        let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
+
+        if !self.allow_sudo {
+            write_file_direct(unit_dir, &unit_path, &contents)
+                .map_err(|err| Error(format!("failed to write {}: {err}", unit_path.display())))?;
+            if has_kmscon {
+                let _ = self.run_systemctl(&["disable", "--now", KMSCON_TTY3_UNIT]);
+                self.run_systemctl(&["mask", KMSCON_TTY3_UNIT])?;
+            }
+            self.daemon_reload()?;
+            return self.run_systemctl(&["enable", "--now", BARELAND_VT3_UNIT]);
+        }
+
+        let script = if has_kmscon {
+            "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && (\"$4\" disable --now kmsconvt@tty3.service >/dev/null 2>&1 || true) && \"$4\" mask kmsconvt@tty3.service && \"$4\" daemon-reload && \"$4\" enable --now bareland-vt3.service"
+        } else {
+            "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" daemon-reload && \"$4\" enable --now bareland-vt3.service"
+        };
+        let status = Command::new("sudo")
+            .args(["--", "sh", "-c", script, "_"])
+            .arg(unit_dir)
+            .arg(&unit_path)
+            .arg(&contents)
+            .arg(&self.systemctl_bin)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| Error(format!("failed to configure vt3 bareland via sudo: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
         }
     }
 
@@ -237,6 +449,12 @@ impl Prefs for Systemd {
         if key == "modemmanager-fast-stop" && !self.unit_installed(MODEMMANAGER_UNIT) {
             return Some("ModemManager not installed".into());
         }
+        if key == "vt4-raw-getty" && !self.unit_installed(GETTY_TEMPLATE_UNIT) {
+            return Some("getty@.service not installed".into());
+        }
+        if key == "vt3-bareland" && !self.bareland_bin.is_file() {
+            return Some("bareland not installed".into());
+        }
         None
     }
 
@@ -260,6 +478,23 @@ impl Prefs for Systemd {
                 let active = timeout.as_deref() == Some(MODEMMANAGER_TIMEOUT)
                     && mode.as_deref() == Some(MODEMMANAGER_FAILURE_MODE);
                 Ok(Some(Value::Bool(active)))
+            }
+            "vt4-raw-getty" => {
+                let getty_enabled =
+                    self.is_enabled_state(GETTY_TTY4_UNIT).as_deref() == Some("enabled");
+                let kmscon_clear = !self.unit_installed(KMSCON_TEMPLATE_UNIT)
+                    || self.is_unit_masked(KMSCON_TTY4_UNIT);
+                Ok(Some(Value::Bool(getty_enabled && kmscon_clear)))
+            }
+            "vt3-bareland" => {
+                let unit_path = self.bareland_vt3_unit_path();
+                let expected = self.bareland_vt3_unit_contents();
+                let file_matches = read_optional_file(&unit_path)? == expected;
+                let enabled =
+                    self.is_enabled_state(BARELAND_VT3_UNIT).as_deref() == Some("enabled");
+                let kmscon_clear = !self.unit_installed(KMSCON_TEMPLATE_UNIT)
+                    || self.is_unit_masked(KMSCON_TTY3_UNIT);
+                Ok(Some(Value::Bool(file_matches && enabled && kmscon_clear)))
             }
             other => Err(Error(format!("unsupported systemd key: {other}"))),
         }
@@ -294,6 +529,12 @@ impl Prefs for Systemd {
                 let path = self.modemmanager_dropin();
                 self.remove_dropin_and_reload(&path)?;
             }
+            ("vt4-raw-getty", Value::Bool(true)) => {
+                self.apply_vt4_raw_getty()?;
+            }
+            ("vt3-bareland", Value::Bool(true)) => {
+                self.apply_vt3_bareland()?;
+            }
             (other, val) => {
                 return Err(Error(format!("unsupported systemd write {other} = {val}")));
             }
@@ -307,6 +548,17 @@ impl Prefs for Systemd {
             None => Err(Error("write did not take effect (value missing)".into())),
         }
     }
+}
+
+fn current_uid(home_dir: &Path) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = fs::metadata(home_dir) {
+            return meta.uid();
+        }
+    }
+    1000
 }
 
 fn write_file_direct(dir: &Path, path: &Path, contents: &str) -> std::io::Result<()> {

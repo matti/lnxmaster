@@ -230,3 +230,125 @@ fn systemd_missing_binary_is_skipped() {
             .all(|e| e.status == Status::Skipped("systemd not installed".into()))
     );
 }
+
+#[test]
+fn vt4_raw_getty_and_vt3_bareland_apply_idempotently() {
+    let dir = TempDir::new("vt");
+    let etc_dir = dir.0.join("etc-systemd");
+    let state_dir = dir.0.join("vt-state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let bareland_bin = dir.0.join("bareland");
+    fs::write(&bareland_bin, "#!/bin/sh\n").unwrap();
+
+    let systemctl = dir.0.join("systemctl");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+ETC="{etc}"
+STATE="{state}"
+case "$1" in
+  --version)
+    echo "systemd 259"
+    ;;
+  list-unit-files)
+    case "${{3:-}}" in
+      getty@.service|kmsconvt@.service) echo "${{3}} enabled enabled"; exit 0 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  is-enabled)
+    unit="$2"
+    if [ -L "$ETC/system/$unit" ] && [ "$(readlink "$ETC/system/$unit")" = "/dev/null" ]; then
+      echo "masked"
+      exit 0
+    fi
+    if [ -f "$STATE/enabled-$unit" ]; then
+      echo "enabled"
+      exit 0
+    fi
+    echo "disabled"
+    exit 1
+    ;;
+  mask)
+    mkdir -p "$ETC/system"
+    ln -sf /dev/null "$ETC/system/$2"
+    ;;
+  disable)
+    shift
+    [ "${{1:-}}" = "--now" ] && shift
+    rm -f "$STATE/enabled-$1"
+    ;;
+  enable)
+    shift
+    [ "${{1:-}}" = "--now" ] && shift
+    touch "$STATE/enabled-$1"
+    ;;
+  daemon-reload)
+    ;;
+  *)
+    echo "unexpected systemctl args: $*" >&2
+    exit 1
+    ;;
+esac
+"#,
+        etc = etc_dir.display(),
+        state = state_dir.display(),
+    );
+    fs::write(&systemctl, script).unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let vt_settings = &[
+        Setting {
+            schema: SYSTEMD_SCHEMA,
+            key: "vt4-raw-getty",
+            value: Value::Bool(true),
+            matching: Match::Exact,
+            effect: Effect::Immediate,
+            description: "Dedicate vt4 to raw agetty rescue shell",
+        },
+        Setting {
+            schema: SYSTEMD_SCHEMA,
+            key: "vt3-bareland",
+            value: Value::Bool(true),
+            matching: Match::Exact,
+            effect: Effect::Immediate,
+            description: "Dedicate vt3 to bareland HMI",
+        },
+    ];
+
+    // Without bareland binary, vt3-bareland is skipped while vt4-raw-getty applies.
+    let mut sd_no_bareland = Systemd::with_test_env(&etc_dir, &systemctl);
+    let res = apply(&mut sd_no_bareland, vt_settings, Mode::DryRun);
+    assert!(!res.has_failures(), "{:?}", res.entries);
+    assert_eq!(res.entries[0].status, Status::WouldChange);
+    assert_eq!(
+        res.entries[1].status,
+        Status::Skipped("bareland not installed".into())
+    );
+
+    // With bareland binary present, both vt4-raw-getty and vt3-bareland apply idempotently.
+    let mut sd = Systemd::with_test_env(&etc_dir, &systemctl).with_bareland_env(
+        &bareland_bin,
+        "mpa",
+        "/home/mpa",
+        1000,
+    );
+    let first = apply(&mut sd, vt_settings, Mode::Apply);
+    assert!(!first.has_failures(), "{:?}", first.entries);
+    assert_eq!(first.entries[0].status, Status::Changed);
+    assert_eq!(first.entries[1].status, Status::Changed);
+    assert!(sd.bareland_vt3_unit_path().is_file());
+    assert_eq!(
+        fs::read_link(etc_dir.join("system/kmsconvt@tty4.service")).unwrap(),
+        Path::new("/dev/null")
+    );
+    assert_eq!(
+        fs::read_link(etc_dir.join("system/kmsconvt@tty3.service")).unwrap(),
+        Path::new("/dev/null")
+    );
+
+    let second = apply(&mut sd, vt_settings, Mode::Apply);
+    assert!(!second.has_failures(), "{:?}", second.entries);
+    assert_eq!(second.entries[0].status, Status::Unchanged);
+    assert_eq!(second.entries[1].status, Status::Unchanged);
+}
