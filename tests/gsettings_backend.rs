@@ -3,7 +3,7 @@
 
 use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{
-    FedoraCodecs, Firewall, Flatpak, GSettings, Prefs, Startup, Sysctl, SystemPrefs,
+    FedoraCodecs, Firewall, Flatpak, GSettings, Prefs, Startup, Sysctl, SystemPrefs, Systemd, Udev,
 };
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
@@ -41,6 +41,9 @@ fn system_backends_round_trip_and_idempotency() {
     let inotify_path = proc_sys.join("fs/inotify/max_user_instances");
     fs::create_dir_all(inotify_path.parent().unwrap()).expect("create fake proc dir");
     fs::write(&inotify_path, "128\n").expect("seed fake proc value");
+    let sysrq_path = proc_sys.join("kernel/sysrq");
+    fs::create_dir_all(sysrq_path.parent().unwrap()).expect("create fake kernel proc dir");
+    fs::write(&sysrq_path, "16\n").expect("seed fake sysrq value");
 
     let os_release = dir.0.join("os-release");
     fs::write(&os_release, "ID=ubuntu\nVERSION_ID=\"24.04\"\n").expect("seed fake os-release");
@@ -48,6 +51,12 @@ fn system_backends_round_trip_and_idempotency() {
     let mut prefs = SystemPrefs::with_backends(
         GSettings::with_keyfile_dir(&dir.0),
         Sysctl::with_dirs(&proc_sys, &sysctl_d),
+        Systemd::with_test_env(dir.0.join("systemd"), dir.0.join("no-systemctl")),
+        Udev::with_test_env(
+            dir.0.join("no-i2c"),
+            dir.0.join("udev-rules"),
+            dir.0.join("no-udevadm"),
+        ),
         Firewall::with_bins(dir.0.join("no-firewall-cmd"), dir.0.join("no-systemctl")),
         Flatpak::with_bin(dir.0.join("no-flatpak")),
         FedoraCodecs::with_test_env(
@@ -134,8 +143,12 @@ fn system_backends_round_trip_and_idempotency() {
         Some(Value::Uint(1024))
     );
     assert_eq!(
+        prefs.read(SYSCTL_SCHEMA, "kernel.sysrq").unwrap(),
+        Some(Value::Uint(244))
+    );
+    assert_eq!(
         fs::read_to_string(sysctl_d.join("99-lnxmaster.conf")).unwrap(),
-        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\n"
+        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\n"
     );
 
     // Running again is a no-op: every applicable entry is unchanged, non-applicable entries stay skipped.

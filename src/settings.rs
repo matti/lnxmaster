@@ -12,6 +12,8 @@ pub enum Effect {
     RelaunchApps,
     /// Takes effect on the next login.
     Relogin,
+    /// Takes effect on the next reboot.
+    Reboot,
 }
 
 /// How a stored value is checked against the desired value.
@@ -45,6 +47,8 @@ impl Setting {
 }
 
 pub const SYSCTL_SCHEMA: &str = "sysctl";
+pub const SYSTEMD_SCHEMA: &str = "systemd";
+pub const UDEV_SCHEMA: &str = "udev";
 pub const FIREWALL_SCHEMA: &str = "firewall";
 pub const FLATPAK_SCHEMA: &str = "flatpak";
 pub const FEDORA_CODECS_SCHEMA: &str = "fedora-codecs";
@@ -104,6 +108,22 @@ const fn power(
     }
 }
 
+const fn sysctl(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: SYSCTL_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
 const fn sysctl_min(
     key: &'static str,
     value: Value,
@@ -115,6 +135,38 @@ const fn sysctl_min(
         key,
         value,
         matching: Match::AtLeast,
+        effect,
+        description,
+    }
+}
+
+const fn systemd(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: SYSTEMD_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn udev(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: UDEV_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
         effect,
         description,
     }
@@ -216,7 +268,7 @@ const fn startup(
     }
 }
 
-use Effect::{Immediate, RelaunchApps, Relogin};
+use Effect::{Immediate, Reboot, RelaunchApps, Relogin};
 use Value::{Bool, Int, Str, Uint};
 
 #[rustfmt::skip]
@@ -244,8 +296,25 @@ pub const SETTINGS: &[Setting] = &[
     startup("slack", Uint(4), Relogin, "Autostart Slack on workspace 4 at login"),
     startup("workspace-extension", Bool(true), Relogin, "Install and enable GNOME Shell login workspace placement extension"),
 
-    // Kernel limits: Linux default 128 inotify instances is easily exhausted by terminals, IDEs and agents.
+    // Kernel limits and recovery:
+    // - Linux default 128 inotify instances is easily exhausted by terminals, IDEs and agents.
+    // - SysRq 244 enables sync, remount-ro, reboot/poweroff, and kill (REISUB) if a driver locks up.
     sysctl_min("fs.inotify.max_user_instances", Uint(1024), Immediate, "Inotify instances per user: at least 1024 (Linux default 128)"),
+    sysctl("kernel.sysrq", Uint(244), Immediate, "SysRq bitmask: 244 (enable emergency REISUB recovery)"),
+
+    // Systemd shutdown and reboot reliability:
+    // - Cap stop wait to 15s and arm hardware reboot watchdog at 30s (default 10min) so a wedged
+    //   kernel driver cannot hang reboot indefinitely.
+    // - Cap ModemManager stop wait to 10s without SIGABRT coredump (avoids 45s WWAN sleep timeout).
+    systemd("default-timeout-stop", Str(Cow::Borrowed("15s")), Immediate, "Systemd default stop timeout: 15s (default 45s)"),
+    systemd("reboot-watchdog", Str(Cow::Borrowed("30s")), Immediate, "Systemd hardware reboot watchdog: 30s (default 10min)"),
+    systemd("kexec-watchdog", Str(Cow::Borrowed("30s")), Immediate, "Systemd hardware kexec watchdog: 30s"),
+    systemd("modemmanager-fast-stop", Bool(true), Immediate, "Cap ModemManager stop timeout to 10s without abort coredump"),
+
+    // Hardware power-management quirks (auto-skipped when matching hardware is absent):
+    // - Intel DesignWare I2C hosting Sensel haptic touchpad can lock up with controller timed out
+    //   across runtime suspend / D3cold transitions.
+    udev("sensel-i2c-no-runtime-pm", Bool(true), Reboot, "Disable runtime PM and D3cold on Intel DesignWare I2C hosting Sensel touchpad"),
 
     // Firewall: close FedoraWorkstation's open 1025-65535 and SSH ports on Wi-Fi and public-IP cellular links.
     firewall("enabled", Bool(true), Immediate, "Enable firewalld system firewall"),
@@ -330,6 +399,43 @@ mod tests {
         assert!(setting.satisfied_by(&Uint(1024)));
         assert!(setting.satisfied_by(&Uint(2048)));
         assert!(!setting.satisfied_by(&Value::Int(2048)));
+
+        let sysrq = SETTINGS
+            .iter()
+            .find(|s| s.schema == SYSCTL_SCHEMA && s.key == "kernel.sysrq")
+            .expect("sysrq setting present");
+        assert_eq!(sysrq.value, Uint(244));
+        assert_eq!(sysrq.matching, Match::Exact);
+    }
+
+    #[test]
+    fn systemd_and_udev_values_match_spec() {
+        let find = |schema, key| {
+            SETTINGS
+                .iter()
+                .find(|s| s.schema == schema && s.key == key)
+                .unwrap_or_else(|| panic!("missing setting {schema} {key}"))
+        };
+        assert_eq!(
+            find(SYSTEMD_SCHEMA, "default-timeout-stop").value,
+            Str(Cow::Borrowed("15s"))
+        );
+        assert_eq!(
+            find(SYSTEMD_SCHEMA, "reboot-watchdog").value,
+            Str(Cow::Borrowed("30s"))
+        );
+        assert_eq!(
+            find(SYSTEMD_SCHEMA, "kexec-watchdog").value,
+            Str(Cow::Borrowed("30s"))
+        );
+        assert_eq!(
+            find(SYSTEMD_SCHEMA, "modemmanager-fast-stop").value,
+            Bool(true)
+        );
+
+        let sensel = find(UDEV_SCHEMA, "sensel-i2c-no-runtime-pm");
+        assert_eq!(sensel.value, Bool(true));
+        assert_eq!(sensel.effect, Reboot);
     }
 
     #[test]

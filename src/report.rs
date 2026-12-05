@@ -55,6 +55,9 @@ pub fn summary(o: &Outcome) -> Vec<String> {
     } else {
         format!("Done. Changed: {differ}, unchanged: {same}{skipped_part}, errors: {failed}.")
     }];
+    if o.needs_reboot() {
+        out.push("Some changes take effect only after a reboot.".into());
+    }
     if o.needs_relogin() {
         out.push("Some changes take effect only after you log out and back in.".into());
     }

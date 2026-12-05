@@ -65,6 +65,13 @@ impl Outcome<'_> {
             .iter()
             .any(|e| e.differs() && e.setting.effect == Effect::Relogin)
     }
+
+    /// True if a setting requiring a reboot differs.
+    pub fn needs_reboot(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.differs() && e.setting.effect == Effect::Reboot)
+    }
 }
 
 fn reconcile(

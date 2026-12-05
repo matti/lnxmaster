@@ -49,6 +49,26 @@ Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and
 | Key | Type | Value | What and why |
 |---|---|---|---|
 | `fs.inotify.max_user_instances` | `u` (uint64) | `>= 1024` | Maximum inotify instances per user (Linux kernel default `128`). Modern desktops running terminals, IDEs, file watchers and agents easily exceed 128 instances and fail with `Too many open files (os error 24)`. Higher values already configured on the system are left untouched. Persisted in `/etc/sysctl.d/99-lnxmaster.conf` and applied live to `/proc/sys/fs/inotify/max_user_instances`. |
+| `kernel.sysrq` | `u` (uint64) | `244` | SysRq bitmask enabling emergency `REISUB` recovery (`sync`, `remount-ro`, `reboot`/`poweroff`, and `kill` signals; Fedora default is `16`, sync only) in case a kernel driver deadlocks. |
+
+## Systemd (`systemd`)
+
+Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and `/etc/systemd/system/ModemManager.service.d/99-lnxmaster.conf`, reloaded via `systemctl daemon-reload`, and verified live via `systemctl show`. Skipped automatically when `systemd` (or `ModemManager.service`) is not installed.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `default-timeout-stop` | `s` (string) | `'15s'` | Cap systemd's default stop timeout to 15 seconds (Fedora default `45s`) so hanging services or scopes do not stall shutdown/reboot for 90 seconds. |
+| `reboot-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog (`iTCO_wdt`) for 30 seconds during reboot (default `10min`). If a wedged kernel driver deadlocks inside `device_shutdown()`, the hardware watchdog forces a reset automatically in 30 seconds instead of hanging indefinitely. |
+| `kexec-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog for 30 seconds during `kexec` transitions as well. |
+| `modemmanager-fast-stop` | `b` (bool) | `true` | Cap `ModemManager.service` `TimeoutStopSec=10s` and set `TimeoutStopFailureMode=terminate` so WWAN sleep-preparation timeouts during reboot do not burn 45 seconds and dump a core file. |
+
+## Hardware power management (`udev`)
+
+Hardware-gated udev rules in `/etc/udev/rules.d/` reloaded with `udevadm control --reload-rules` without touching live sysfs attributes (takes effect cleanly on the next reboot). Skipped automatically on machines without matching hardware.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `sensel-i2c-no-runtime-pm` | `b` (bool) | `true` | When a Sensel I2C-HID touchpad (`i2c-SNSL*`) is attached to an Intel DesignWare I2C controller (`0x8086` PCI parent + `i2c_designware.*`), installs `/etc/udev/rules.d/99-lnxmaster-sensel-i2c.rules` setting `power/control="on"` and `d3cold_allowed="0"` to prevent `i2c_designware` `controller timed out` lockups across D3/runtime-PM transitions. |
 
 ## Firewall (`firewall`)
 

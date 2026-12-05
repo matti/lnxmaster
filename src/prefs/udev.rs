@@ -1,0 +1,405 @@
+//! Real udev backend for hardware-specific power-management rules.
+//!
+//! Currently manages `sensel-i2c-no-runtime-pm`: when a Sensel I2C-HID touchpad (`i2c-SNSL*`)
+//! is attached to an Intel DesignWare I2C controller (`0x8086` PCI parent + `i2c_designware.*`
+//! platform device), installs `/etc/udev/rules.d/99-lnxmaster-sensel-i2c.rules` disabling
+//! runtime PM (`power/control="on"`) and `d3cold_allowed="0"` and reloads udev rules.
+//!
+//! Deliberately does NOT trigger live PCI/I2C rebinding or write live sysfs attributes on the
+//! touchpad controller; the rule takes effect cleanly on the next reboot. On machines without
+//! matching hardware, the setting is reported as skipped.
+
+use super::Prefs;
+use crate::error::{Error, Result};
+use crate::settings::UDEV_SCHEMA;
+use crate::value::Value;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const DEFAULT_I2C_DEVICES_DIR: &str = "/sys/bus/i2c/devices";
+const DEFAULT_UDEV_RULES_DIR: &str = "/etc/udev/rules.d";
+const SENSEL_RULE_NAME: &str = "99-lnxmaster-sensel-i2c.rules";
+const INTEL_VENDOR_ID: &str = "0x8086";
+
+/// Discovered Intel DesignWare I2C controller hosting a Sensel I2C-HID touchpad.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SenselI2cController {
+    pub pci_slot: String,
+    pub pci_vendor: String,
+    pub pci_device: String,
+    pub platform_name: String,
+}
+
+#[derive(Debug)]
+pub struct Udev {
+    i2c_devices_dir: PathBuf,
+    udev_rules_dir: PathBuf,
+    udevadm_bin: PathBuf,
+    allow_sudo: bool,
+}
+
+impl Default for Udev {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Udev {
+    pub fn new() -> Self {
+        Self {
+            i2c_devices_dir: PathBuf::from(DEFAULT_I2C_DEVICES_DIR),
+            udev_rules_dir: PathBuf::from(DEFAULT_UDEV_RULES_DIR),
+            udevadm_bin: PathBuf::from("udevadm"),
+            allow_sudo: true,
+        }
+    }
+
+    /// Creates a backend isolated to synthetic sysfs/udev dirs and a mock `udevadm` binary,
+    /// never touching host `/etc/udev` or invoking `sudo`.
+    pub fn with_test_env(
+        i2c_devices_dir: impl Into<PathBuf>,
+        udev_rules_dir: impl Into<PathBuf>,
+        udevadm_bin: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            i2c_devices_dir: i2c_devices_dir.into(),
+            udev_rules_dir: udev_rules_dir.into(),
+            udevadm_bin: udevadm_bin.into(),
+            allow_sudo: false,
+        }
+    }
+
+    pub fn sensel_rule_path(&self) -> PathBuf {
+        self.udev_rules_dir.join(SENSEL_RULE_NAME)
+    }
+
+    fn is_installed(&self) -> bool {
+        binary_exists(&self.udevadm_bin, "--version")
+    }
+
+    fn discover_sensel_controllers(&self) -> Vec<SenselI2cController> {
+        discover_sensel_i2c_controllers(&self.i2c_devices_dir)
+    }
+
+    fn expected_sensel_rule(&self) -> Option<String> {
+        let controllers = self.discover_sensel_controllers();
+        if controllers.is_empty() {
+            None
+        } else {
+            Some(render_sensel_udev_rules(&controllers))
+        }
+    }
+
+    fn write_rule_and_reload(&self, path: &Path, contents: &str) -> Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| Error(format!("invalid udev rule path: {}", path.display())))?;
+        match write_file_direct(dir, path, contents) {
+            Ok(()) => self.reload_rules(),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
+                self.write_and_reload_with_sudo(dir, path, contents)
+            }
+            Err(err) => Err(Error(format!("failed to write {}: {err}", path.display()))),
+        }
+    }
+
+    fn remove_rule_and_reload(&self, path: &Path) -> Result<()> {
+        match fs::remove_file(path) {
+            Ok(()) => self.reload_rules(),
+            Err(err) if err.kind() == ErrorKind::NotFound => self.reload_rules(),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
+                self.remove_and_reload_with_sudo(path)
+            }
+            Err(err) => Err(Error(format!("failed to remove {}: {err}", path.display()))),
+        }
+    }
+
+    fn reload_rules(&self) -> Result<()> {
+        let output = Command::new(&self.udevadm_bin)
+            .args(["control", "--reload-rules"])
+            .output()
+            .map_err(|err| Error(format!("failed to run udevadm: {err}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if self.allow_sudo && looks_like_permission_error(&stderr) {
+            let status = Command::new("sudo")
+                .arg("--")
+                .arg(&self.udevadm_bin)
+                .args(["control", "--reload-rules"])
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map_err(|err| Error(format!("failed to run sudo udevadm: {err}")))?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(Error(format!("sudo udevadm exited with {status}")));
+        }
+        if stderr.is_empty() {
+            Err(Error(format!("udevadm exited with {}", output.status)))
+        } else {
+            Err(Error(stderr))
+        }
+    }
+
+    fn write_and_reload_with_sudo(&self, dir: &Path, path: &Path, contents: &str) -> Result<()> {
+        let status = Command::new("sudo")
+            .args([
+                "--",
+                "sh",
+                "-c",
+                "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" control --reload-rules",
+                "_",
+            ])
+            .arg(dir)
+            .arg(path)
+            .arg(contents)
+            .arg(&self.udevadm_bin)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| {
+                if err.kind() == ErrorKind::NotFound {
+                    Error("sudo command not found (run as root to install udev rules)".into())
+                } else {
+                    Error(format!("failed to run sudo: {err}"))
+                }
+            })?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
+
+    fn remove_and_reload_with_sudo(&self, path: &Path) -> Result<()> {
+        let status = Command::new("sudo")
+            .args([
+                "--",
+                "sh",
+                "-c",
+                "rm -f -- \"$1\" && \"$2\" control --reload-rules",
+                "_",
+            ])
+            .arg(path)
+            .arg(&self.udevadm_bin)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| Error(format!("failed to run sudo: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
+}
+
+impl Prefs for Udev {
+    fn skip_reason(&self, schema: &str, key: &str) -> Option<String> {
+        if schema != UDEV_SCHEMA {
+            return None;
+        }
+        if !self.is_installed() {
+            return Some("udevadm not installed".into());
+        }
+        if key == "sensel-i2c-no-runtime-pm" && self.discover_sensel_controllers().is_empty() {
+            return Some("Sensel I2C touchpad on Intel DesignWare I2C not present".into());
+        }
+        None
+    }
+
+    fn read(&self, schema: &str, key: &str) -> Result<Option<Value>> {
+        if schema != UDEV_SCHEMA {
+            return Err(Error(format!("unsupported udev schema: {schema}")));
+        }
+        match key {
+            "sensel-i2c-no-runtime-pm" => {
+                let Some(expected) = self.expected_sensel_rule() else {
+                    return Ok(Some(Value::Bool(false)));
+                };
+                let path = self.sensel_rule_path();
+                let matches = match fs::read_to_string(&path) {
+                    Ok(actual) => actual == expected,
+                    Err(err) if err.kind() == ErrorKind::NotFound => false,
+                    Err(err) => {
+                        return Err(Error(format!("failed to read {}: {err}", path.display())));
+                    }
+                };
+                Ok(Some(Value::Bool(matches)))
+            }
+            other => Err(Error(format!("unsupported udev key: {other}"))),
+        }
+    }
+
+    fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()> {
+        if schema != UDEV_SCHEMA {
+            return Err(Error(format!("unsupported udev schema: {schema}")));
+        }
+        match (key, value) {
+            ("sensel-i2c-no-runtime-pm", Value::Bool(true)) => {
+                let expected = self.expected_sensel_rule().ok_or_else(|| {
+                    Error("Sensel I2C touchpad on Intel DesignWare I2C not found".into())
+                })?;
+                let path = self.sensel_rule_path();
+                self.write_rule_and_reload(&path, &expected)?;
+            }
+            ("sensel-i2c-no-runtime-pm", Value::Bool(false)) => {
+                let path = self.sensel_rule_path();
+                self.remove_rule_and_reload(&path)?;
+            }
+            (other, val) => {
+                return Err(Error(format!("unsupported udev write {other} = {val}")));
+            }
+        }
+
+        match self.read(schema, key)? {
+            Some(actual) if actual.satisfies(value) => Ok(()),
+            Some(actual) => Err(Error(format!(
+                "write did not take effect (read back: {actual})"
+            ))),
+            None => Err(Error("write did not take effect (value missing)".into())),
+        }
+    }
+}
+
+/// Scan `i2c_devices_dir` (`/sys/bus/i2c/devices`) for `i2c-SNSL*` touchpads backed by an
+/// Intel (`0x8086`) PCI device and an `i2c_designware.*` platform controller.
+pub fn discover_sensel_i2c_controllers(i2c_devices_dir: &Path) -> Vec<SenselI2cController> {
+    let Ok(entries) = fs::read_dir(i2c_devices_dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("i2c-SNSL") {
+            continue;
+        }
+        let Ok(real_path) = fs::canonicalize(entry.path()) else {
+            continue;
+        };
+        if let Some(ctrl) = controller_from_sysfs_path(&real_path)
+            && !found.contains(&ctrl)
+        {
+            found.push(ctrl);
+        }
+    }
+    found.sort_by(|a, b| {
+        a.pci_slot
+            .cmp(&b.pci_slot)
+            .then_with(|| a.platform_name.cmp(&b.platform_name))
+    });
+    found
+}
+
+fn controller_from_sysfs_path(path: &Path) -> Option<SenselI2cController> {
+    for ancestor in path.ancestors() {
+        let plat_name = ancestor.file_name()?.to_str()?;
+        if !plat_name.starts_with("i2c_designware.") {
+            continue;
+        }
+        let pci_dir = ancestor.parent()?;
+        let pci_slot = pci_dir.file_name()?.to_str()?.to_owned();
+        let vendor = fs::read_to_string(pci_dir.join("vendor"))
+            .ok()?
+            .trim()
+            .to_ascii_lowercase();
+        if vendor != INTEL_VENDOR_ID {
+            return None;
+        }
+        let device = fs::read_to_string(pci_dir.join("device"))
+            .ok()?
+            .trim()
+            .to_ascii_lowercase();
+        if !is_safe_udev_token(&pci_slot)
+            || !is_safe_udev_token(&device)
+            || !is_safe_udev_token(plat_name)
+        {
+            return None;
+        }
+        return Some(SenselI2cController {
+            pci_slot,
+            pci_vendor: vendor,
+            pci_device: device,
+            platform_name: plat_name.to_owned(),
+        });
+    }
+    None
+}
+
+fn is_safe_udev_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
+}
+
+/// Render deterministic udev rules disabling runtime PM and D3cold on the discovered controllers.
+pub fn render_sensel_udev_rules(controllers: &[SenselI2cController]) -> String {
+    let mut out = String::from(
+        "# Managed by lnxmaster\n\
+         # Keep Intel DesignWare I2C controller hosting Sensel touchpad awake (avoid D3cold timeouts)\n",
+    );
+    for c in controllers {
+        out.push_str(&format!(
+            "ACTION==\"add|change\", SUBSYSTEM==\"pci\", KERNEL==\"{}\", ATTR{{vendor}}==\"{}\", ATTR{{device}}==\"{}\", ATTR{{power/control}}=\"on\", ATTR{{d3cold_allowed}}=\"0\"\n",
+            c.pci_slot, c.pci_vendor, c.pci_device
+        ));
+        out.push_str(&format!(
+            "ACTION==\"add|change\", SUBSYSTEM==\"platform\", KERNEL==\"{}\", ATTR{{power/control}}=\"on\"\n",
+            c.platform_name
+        ));
+    }
+    out
+}
+
+fn write_file_direct(dir: &Path, path: &Path, contents: &str) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(path, contents)
+}
+
+fn binary_exists(bin: &Path, probe_arg: &str) -> bool {
+    match Command::new(bin).arg(probe_arg).output() {
+        Ok(_) => true,
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn looks_like_permission_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("access denied")
+        || lower.contains("operation not permitted")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_expected_sensel_udev_rules() {
+        let rules = render_sensel_udev_rules(&[SenselI2cController {
+            pci_slot: "0000:00:19.1".into(),
+            pci_vendor: "0x8086".into(),
+            pci_device: "0xe451".into(),
+            platform_name: "i2c_designware.3".into(),
+        }]);
+        assert!(rules.starts_with("# Managed by lnxmaster\n"));
+        assert!(rules.contains(
+            "ACTION==\"add|change\", SUBSYSTEM==\"pci\", KERNEL==\"0000:00:19.1\", ATTR{vendor}==\"0x8086\", ATTR{device}==\"0xe451\", ATTR{power/control}=\"on\", ATTR{d3cold_allowed}=\"0\"\n"
+        ));
+        assert!(rules.contains(
+            "ACTION==\"add|change\", SUBSYSTEM==\"platform\", KERNEL==\"i2c_designware.3\", ATTR{power/control}=\"on\"\n"
+        ));
+    }
+}

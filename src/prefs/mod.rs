@@ -1,6 +1,6 @@
 //! Preference storage abstraction. The real backends talk to GSettings, Linux sysctl,
-//! firewalld, Flatpak, Fedora multimedia codecs, and startup apps; unit tests use the
-//! in-memory fake.
+//! systemd drop-ins, udev rules, firewalld, Flatpak, Fedora multimedia codecs, and startup
+//! apps; unit tests use the in-memory fake.
 
 pub mod fedora_codecs;
 pub mod firewall;
@@ -10,6 +10,8 @@ mod gsettings;
 pub mod memory;
 pub mod startup;
 pub mod sysctl;
+pub mod systemd;
+pub mod udev;
 
 pub use fedora_codecs::FedoraCodecs;
 pub use firewall::Firewall;
@@ -17,10 +19,13 @@ pub use flatpak::Flatpak;
 pub use gsettings::GSettings;
 pub use startup::Startup;
 pub use sysctl::Sysctl;
+pub use systemd::Systemd;
+pub use udev::Udev;
 
 use crate::error::Result;
 use crate::settings::{
     FEDORA_CODECS_SCHEMA, FIREWALL_SCHEMA, FLATPAK_SCHEMA, STARTUP_SCHEMA, SYSCTL_SCHEMA,
+    SYSTEMD_SCHEMA, UDEV_SCHEMA,
 };
 use crate::value::Value;
 
@@ -35,12 +40,14 @@ pub trait Prefs {
     fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()>;
 }
 
-/// Dispatches `sysctl`, `firewall`, `flatpak`, `fedora-codecs`, and `startup` settings to their
-/// dedicated backends and all other schemas to [`GSettings`].
+/// Dispatches `sysctl`, `systemd`, `udev`, `firewall`, `flatpak`, `fedora-codecs`, and `startup`
+/// settings to their dedicated backends and all other schemas to [`GSettings`].
 #[derive(Debug, Default)]
 pub struct SystemPrefs {
     gsettings: GSettings,
     sysctl: Sysctl,
+    systemd: Systemd,
+    udev: Udev,
     firewall: Firewall,
     flatpak: Flatpak,
     fedora_codecs: FedoraCodecs,
@@ -52,6 +59,8 @@ impl SystemPrefs {
         Self {
             gsettings: GSettings::new(),
             sysctl: Sysctl::new(),
+            systemd: Systemd::new(),
+            udev: Udev::new(),
             firewall: Firewall::new(),
             flatpak: Flatpak::new(),
             fedora_codecs: FedoraCodecs::new(),
@@ -59,9 +68,12 @@ impl SystemPrefs {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn with_backends(
         gsettings: GSettings,
         sysctl: Sysctl,
+        systemd: Systemd,
+        udev: Udev,
         firewall: Firewall,
         flatpak: Flatpak,
         fedora_codecs: FedoraCodecs,
@@ -70,6 +82,8 @@ impl SystemPrefs {
         Self {
             gsettings,
             sysctl,
+            systemd,
+            udev,
             firewall,
             flatpak,
             fedora_codecs,
@@ -82,6 +96,8 @@ impl Prefs for SystemPrefs {
     fn skip_reason(&self, schema: &str, key: &str) -> Option<String> {
         match schema {
             SYSCTL_SCHEMA => self.sysctl.skip_reason(schema, key),
+            SYSTEMD_SCHEMA => self.systemd.skip_reason(schema, key),
+            UDEV_SCHEMA => self.udev.skip_reason(schema, key),
             FIREWALL_SCHEMA => self.firewall.skip_reason(schema, key),
             FLATPAK_SCHEMA => self.flatpak.skip_reason(schema, key),
             FEDORA_CODECS_SCHEMA => self.fedora_codecs.skip_reason(schema, key),
@@ -93,6 +109,8 @@ impl Prefs for SystemPrefs {
     fn read(&self, schema: &str, key: &str) -> Result<Option<Value>> {
         match schema {
             SYSCTL_SCHEMA => self.sysctl.read(schema, key),
+            SYSTEMD_SCHEMA => self.systemd.read(schema, key),
+            UDEV_SCHEMA => self.udev.read(schema, key),
             FIREWALL_SCHEMA => self.firewall.read(schema, key),
             FLATPAK_SCHEMA => self.flatpak.read(schema, key),
             FEDORA_CODECS_SCHEMA => self.fedora_codecs.read(schema, key),
@@ -104,6 +122,8 @@ impl Prefs for SystemPrefs {
     fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()> {
         match schema {
             SYSCTL_SCHEMA => self.sysctl.write(schema, key, value),
+            SYSTEMD_SCHEMA => self.systemd.write(schema, key, value),
+            UDEV_SCHEMA => self.udev.write(schema, key, value),
             FIREWALL_SCHEMA => self.firewall.write(schema, key, value),
             FLATPAK_SCHEMA => self.flatpak.write(schema, key, value),
             FEDORA_CODECS_SCHEMA => self.fedora_codecs.write(schema, key, value),
