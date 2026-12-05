@@ -25,6 +25,25 @@ GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and
 | `sleep-inactive-ac-type` | `s` (enum) | `'nothing'` | Never suspend automatically when idle on AC power (GNOME default `'suspend'` after 15 min). Suspending is left to the user. |
 | `sleep-inactive-battery-type` | `s` (enum) | `'nothing'` | Never suspend automatically when idle on battery (GNOME default `'suspend'` after 15 min). Suspending is left to the user (e.g. closing the lid or pressing the power button). |
 
+## Workspaces (`org.gnome.mutter`, `org.gnome.desktop.wm.preferences`)
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `org.gnome.mutter` `dynamic-workspaces` | `b` (bool) | `false` | Use fixed workspaces instead of dynamic workspaces so startup apps always have dedicated workspaces available at login. Skipped if GNOME Mutter schema is not installed. |
+| `org.gnome.desktop.wm.preferences` `num-workspaces` | `i` (int32) | `>= 4` | Ensure at least 4 fixed workspaces exist (higher counts already configured by the user are left untouched). |
+
+## Startup apps (`startup`)
+
+Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and places each app's initial window onto its assigned workspace once during login (within a 90-second login window) using an embedded GNOME Shell extension (`lnxmaster@matti.github.io` in `~/.local/share/gnome-shell/extensions/`). After initial login placement, new windows open normally on the active workspace. Missing apps are skipped automatically; the extension is skipped if GNOME Shell is not installed.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `kukka` | `u` (uint64) | `1` | Autostart kukka (`dev.kukka.Kukka`) and place it on workspace 1 at login. |
+| `telegram` | `u` (uint64) | `2` | Autostart Telegram (`org.telegram.desktop`) and place it on workspace 2 at login. |
+| `whatsapp` | `u` (uint64) | `3` | Autostart WhatsApp via Karere (`io.github.tobagin.karere`) and place it on workspace 3 at login. |
+| `slack` | `u` (uint64) | `4` | Autostart Slack (`com.slack.Slack`) and place it on workspace 4 at login. |
+| `workspace-extension` | `b` (bool) | `true` | Install and enable `lnxmaster@matti.github.io` in GNOME Shell so autostart entries with `X-Lnxmaster-Workspace` are placed onto their workspaces at login (takes effect on next login on Wayland). |
+
 ## Kernel (`sysctl`)
 
 | Key | Type | Value | What and why |

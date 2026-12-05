@@ -47,10 +47,13 @@ impl Setting {
 pub const SYSCTL_SCHEMA: &str = "sysctl";
 pub const FLATPAK_SCHEMA: &str = "flatpak";
 pub const FEDORA_CODECS_SCHEMA: &str = "fedora-codecs";
+pub const STARTUP_SCHEMA: &str = "startup";
 
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
 const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
 const POWER_SCHEMA: &str = "org.gnome.settings-daemon.plugins.power";
+const MUTTER_SCHEMA: &str = "org.gnome.mutter";
+const WM_PREFS_SCHEMA: &str = "org.gnome.desktop.wm.preferences";
 
 const fn keyboard(
     key: &'static str,
@@ -148,8 +151,56 @@ const fn fedora_codec(
     }
 }
 
-use Effect::{Immediate, RelaunchApps};
-use Value::{Bool, Str, Uint};
+const fn mutter(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: MUTTER_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn wm_pref_min(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: WM_PREFS_SCHEMA,
+        key,
+        value,
+        matching: Match::AtLeast,
+        effect,
+        description,
+    }
+}
+
+const fn startup(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: STARTUP_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+use Effect::{Immediate, RelaunchApps, Relogin};
+use Value::{Bool, Int, Str, Uint};
 
 #[rustfmt::skip]
 pub const SETTINGS: &[Setting] = &[
@@ -164,6 +215,17 @@ pub const SETTINGS: &[Setting] = &[
     // Power: never suspend automatically when idle; suspending is up to the user.
     power("sleep-inactive-ac-type", Str(Cow::Borrowed("nothing")), Immediate, "Disable automatic suspend on AC power"),
     power("sleep-inactive-battery-type", Str(Cow::Borrowed("nothing")), Immediate, "Disable automatic suspend on battery"),
+
+    // Workspaces: fixed workspaces so startup apps have dedicated slots 1..4 on login.
+    mutter("dynamic-workspaces", Bool(false), Immediate, "Use fixed workspaces instead of dynamic workspaces"),
+    wm_pref_min("num-workspaces", Int(4), Immediate, "Fixed workspaces: at least 4"),
+
+    // Startup apps: launch at login and place on dedicated workspaces (login only).
+    startup("kukka", Uint(1), Relogin, "Autostart kukka on workspace 1 at login"),
+    startup("telegram", Uint(2), Relogin, "Autostart Telegram on workspace 2 at login"),
+    startup("whatsapp", Uint(3), Relogin, "Autostart WhatsApp (Karere) on workspace 3 at login"),
+    startup("slack", Uint(4), Relogin, "Autostart Slack on workspace 4 at login"),
+    startup("workspace-extension", Bool(true), Relogin, "Install and enable GNOME Shell login workspace placement extension"),
 
     // Kernel limits: Linux default 128 inotify instances is easily exhausted by terminals, IDEs and agents.
     sysctl_min("fs.inotify.max_user_instances", Uint(1024), Immediate, "Inotify instances per user: at least 1024 (Linux default 128)"),
@@ -263,5 +325,31 @@ mod tests {
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "gstreamer"));
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-intel"));
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-amd"));
+    }
+
+    #[test]
+    fn workspaces_and_startup_values_match_spec() {
+        let find = |schema, key| {
+            SETTINGS
+                .iter()
+                .find(|s| s.schema == schema && s.key == key)
+                .unwrap_or_else(|| panic!("missing setting {schema} {key}"))
+        };
+        assert_eq!(find(MUTTER_SCHEMA, "dynamic-workspaces").value, Bool(false));
+        let num_ws = find(WM_PREFS_SCHEMA, "num-workspaces");
+        assert_eq!(num_ws.value, Int(4));
+        assert_eq!(num_ws.matching, Match::AtLeast);
+        assert!(num_ws.satisfied_by(&Int(4)));
+        assert!(num_ws.satisfied_by(&Int(6)));
+        assert!(!num_ws.satisfied_by(&Int(2)));
+
+        assert_eq!(find(STARTUP_SCHEMA, "kukka").value, Uint(1));
+        assert_eq!(find(STARTUP_SCHEMA, "telegram").value, Uint(2));
+        assert_eq!(find(STARTUP_SCHEMA, "whatsapp").value, Uint(3));
+        assert_eq!(find(STARTUP_SCHEMA, "slack").value, Uint(4));
+        assert_eq!(
+            find(STARTUP_SCHEMA, "workspace-extension").value,
+            Bool(true)
+        );
     }
 }

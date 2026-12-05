@@ -2,7 +2,7 @@
 //! `GSETTINGS_BACKEND=keyfile` directory. Never touches the user's real dconf database.
 
 use lnxmaster::apply::{Mode, Status, apply};
-use lnxmaster::prefs::{FedoraCodecs, Flatpak, GSettings, Prefs, Sysctl, SystemPrefs};
+use lnxmaster::prefs::{FedoraCodecs, Flatpak, GSettings, Prefs, Startup, Sysctl, SystemPrefs};
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
 use std::borrow::Cow;
@@ -53,6 +53,13 @@ fn system_backends_round_trip_and_idempotency() {
             dir.0.join("no-pci"),
             dir.0.join("no-rpm"),
             dir.0.join("no-dnf"),
+        ),
+        Startup::with_test_env(
+            dir.0.join("autostart"),
+            dir.0.join("extensions"),
+            vec![dir.0.join("no-apps")],
+            Some(dir.0.clone()),
+            Some(dir.0.join("no-schemas")),
         ),
     );
 

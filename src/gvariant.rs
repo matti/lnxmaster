@@ -89,24 +89,117 @@ pub fn format(value: &Value) -> Result<String> {
         Value::Uint(u) => Ok(u.to_string()),
         Value::Float(x) if x.is_finite() => Ok(format!("{x:?}")),
         Value::Float(x) => Err(Error(format!("invalid float: {x}"))),
-        Value::Str(s) => {
-            let mut out = String::with_capacity(s.len() + 2);
-            out.push('\'');
-            for c in s.chars() {
-                match c {
-                    '\\' => out.push_str("\\\\"),
-                    '\'' => out.push_str("\\'"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    other => out.push(other),
-                }
-            }
-            out.push('\'');
-            Ok(out)
-        }
+        Value::Str(s) => Ok(format_quoted_string(s)),
         Value::Unsupported(raw) => Err(Error(format!("value type cannot be written: {raw}"))),
     }
+}
+
+fn format_quoted_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Parses a GVariant string array (`@as []`, `[]`, or `['a', 'b']`) from `gsettings get`.
+pub fn parse_str_array(raw: &str) -> Result<Vec<String>> {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("@as") {
+        s = rest.trim_start();
+    }
+    let inner = s
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .ok_or_else(|| Error(format!("expected GVariant string array, got: {raw}")))?
+        .trim();
+
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut items = Vec::new();
+    let mut rest = inner;
+    loop {
+        rest = rest.trim_start();
+        let quote = rest
+            .as_bytes()
+            .first()
+            .copied()
+            .filter(|&b| b == b'\'' || b == b'"')
+            .ok_or_else(|| Error(format!("expected quoted string in GVariant array: {raw}")))?;
+
+        let mut out = String::new();
+        let mut chars = rest[1..].char_indices();
+        let mut end_idx = None;
+        while let Some((idx, c)) = chars.next() {
+            if c == '\\' {
+                let (_, escaped) = chars.next().ok_or_else(|| {
+                    Error(format!("unterminated escape in GVariant array: {raw}"))
+                })?;
+                match escaped {
+                    '\\' => out.push('\\'),
+                    '\'' => out.push('\''),
+                    '"' => out.push('"'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else if c as u32 == quote as u32 {
+                end_idx = Some(1 + idx + c.len_utf8());
+                break;
+            } else {
+                out.push(c);
+            }
+        }
+
+        let after_quote = end_idx
+            .ok_or_else(|| Error(format!("unterminated string in GVariant array: {raw}")))?;
+        items.push(out);
+        rest = rest[after_quote..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(next) = rest.strip_prefix(',') {
+            rest = next.trim_start();
+            if rest.is_empty() {
+                break;
+            }
+        } else {
+            return Err(Error(format!("expected comma in GVariant array: {raw}")));
+        }
+    }
+
+    Ok(items)
+}
+
+/// Formats a slice of strings as a GVariant `as` literal accepted by `gsettings set`.
+pub fn format_str_array<S: AsRef<str>>(items: &[S]) -> String {
+    if items.is_empty() {
+        return "@as []".into();
+    }
+    let mut out = String::from("[");
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&format_quoted_string(item.as_ref()));
+    }
+    out.push(']');
+    out
 }
 
 #[cfg(test)]
@@ -160,5 +253,28 @@ mod tests {
             "'a\\'b\\\\c'"
         );
         assert!(format(&Value::Unsupported("[]".into())).is_err());
+    }
+
+    #[test]
+    fn parses_and_formats_string_arrays() {
+        assert_eq!(parse_str_array("@as []\n").unwrap(), Vec::<String>::new());
+        assert_eq!(parse_str_array("[]").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_str_array("['a@b.io', 'c@d.io']").unwrap(),
+            vec!["a@b.io", "c@d.io"]
+        );
+        assert_eq!(
+            parse_str_array("['it\\'s', \"quoted\\\\item\"]").unwrap(),
+            vec!["it's", "quoted\\item"]
+        );
+        assert!(parse_str_array("not-an-array").is_err());
+        assert!(parse_str_array("['unterminated]").is_err());
+
+        assert_eq!(format_str_array::<&str>(&[]), "@as []");
+        assert_eq!(
+            format_str_array(&["a@b.io", "c@d.io"]),
+            "['a@b.io', 'c@d.io']"
+        );
+        assert_eq!(format_str_array(&["it's\\ok"]), "['it\\'s\\\\ok']");
     }
 }

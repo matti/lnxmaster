@@ -16,17 +16,34 @@ pub struct GSettings {
     /// Optional isolated directory for tests (`GSETTINGS_BACKEND=keyfile`, `XDG_CONFIG_HOME=<dir>`).
     /// When `None`, `gsettings` uses the current desktop session's default backend (dconf).
     keyfile_dir: Option<PathBuf>,
+    /// Optional extra schema directory for tests (`GSETTINGS_SCHEMA_DIR`).
+    schema_dir: Option<PathBuf>,
 }
 
 impl GSettings {
     pub fn new() -> Self {
-        Self { keyfile_dir: None }
+        Self {
+            keyfile_dir: None,
+            schema_dir: None,
+        }
     }
 
     /// Creates a backend isolated to a keyfile under `dir`, never touching the user's dconf database.
     pub fn with_keyfile_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             keyfile_dir: Some(dir.into()),
+            schema_dir: None,
+        }
+    }
+
+    /// Creates a backend isolated to a keyfile under `dir` with an explicit compiled schema directory.
+    pub fn with_keyfile_and_schema_dir(
+        dir: impl Into<PathBuf>,
+        schema_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            keyfile_dir: Some(dir.into()),
+            schema_dir: Some(schema_dir.into()),
         }
     }
 
@@ -36,6 +53,9 @@ impl GSettings {
         if let Some(dir) = &self.keyfile_dir {
             cmd.env("GSETTINGS_BACKEND", "keyfile")
                 .env("XDG_CONFIG_HOME", dir);
+        }
+        if let Some(schema_dir) = &self.schema_dir {
+            cmd.env("GSETTINGS_SCHEMA_DIR", schema_dir);
         }
 
         let output = cmd.output().map_err(|err| {
@@ -60,6 +80,13 @@ impl GSettings {
 }
 
 impl Prefs for GSettings {
+    fn skip_reason(&self, schema: &str, _key: &str) -> Option<String> {
+        if schema == "org.gnome.mutter" && self.run(&["list-keys", schema]).is_err() {
+            return Some("GNOME Mutter schema not installed".into());
+        }
+        None
+    }
+
     fn read(&self, schema: &str, key: &str) -> Result<Option<Value>> {
         let stdout = self.run(&["get", schema, key])?;
         Ok(Some(gvariant::parse(&stdout)))
