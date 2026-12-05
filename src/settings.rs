@@ -45,6 +45,7 @@ impl Setting {
 }
 
 pub const SYSCTL_SCHEMA: &str = "sysctl";
+pub const FIREWALL_SCHEMA: &str = "firewall";
 pub const FLATPAK_SCHEMA: &str = "flatpak";
 pub const FEDORA_CODECS_SCHEMA: &str = "fedora-codecs";
 pub const STARTUP_SCHEMA: &str = "startup";
@@ -114,6 +115,22 @@ const fn sysctl_min(
         key,
         value,
         matching: Match::AtLeast,
+        effect,
+        description,
+    }
+}
+
+const fn firewall(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: FIREWALL_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
         effect,
         description,
     }
@@ -229,6 +246,10 @@ pub const SETTINGS: &[Setting] = &[
 
     // Kernel limits: Linux default 128 inotify instances is easily exhausted by terminals, IDEs and agents.
     sysctl_min("fs.inotify.max_user_instances", Uint(1024), Immediate, "Inotify instances per user: at least 1024 (Linux default 128)"),
+
+    // Firewall: close FedoraWorkstation's open 1025-65535 and SSH ports on Wi-Fi and public-IP cellular links.
+    firewall("enabled", Bool(true), Immediate, "Enable firewalld system firewall"),
+    firewall("default-zone", Str(Cow::Borrowed("drop")), Immediate, "Firewall default zone: drop (closes FedoraWorkstation 1025-65535 and SSH)"),
 
     // Flatpak: prefer unfiltered Flathub over Fedora's codec-stripped Flatpaks.
     flatpak("flathub", Bool(true), Immediate, "Enable unfiltered Flathub system remote"),
@@ -351,5 +372,20 @@ mod tests {
             find(STARTUP_SCHEMA, "workspace-extension").value,
             Bool(true)
         );
+    }
+
+    #[test]
+    fn firewall_ordering_and_values_match_spec() {
+        let pos = |key| {
+            SETTINGS
+                .iter()
+                .position(|s| s.schema == FIREWALL_SCHEMA && s.key == key)
+                .unwrap_or_else(|| panic!("missing firewall setting {key}"))
+        };
+        let enabled_pos = pos("enabled");
+        let zone_pos = pos("default-zone");
+        assert!(enabled_pos < zone_pos);
+        assert_eq!(SETTINGS[enabled_pos].value, Bool(true));
+        assert_eq!(SETTINGS[zone_pos].value, Str(Cow::Borrowed("drop")));
     }
 }

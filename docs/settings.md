@@ -50,6 +50,15 @@ Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and
 |---|---|---|---|
 | `fs.inotify.max_user_instances` | `u` (uint64) | `>= 1024` | Maximum inotify instances per user (Linux kernel default `128`). Modern desktops running terminals, IDEs, file watchers and agents easily exceed 128 instances and fail with `Too many open files (os error 24)`. Higher values already configured on the system are left untouched. Persisted in `/etc/sysctl.d/99-lnxmaster.conf` and applied live to `/proc/sys/fs/inotify/max_user_instances`. |
 
+## Firewall (`firewall`)
+
+Uses `firewall-cmd` and `systemctl` (skipped automatically when `firewalld` is not installed). Reads need no root; writes fall back to `sudo` when authorization is required.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `enabled` | `b` (bool) | `true` | Ensure `firewalld.service` is enabled and running (`systemctl enable --now firewalld`). |
+| `default-zone` | `s` (string) | `'drop'` | Switch the default `firewalld` zone from Fedora Workstation's `FedoraWorkstation` (which exposes ports `1025-65535/tcp+udp` and `ssh` on every interface) to `drop`. Silently drops all unsolicited inbound traffic on Wi-Fi and direct public-IP cellular links (such as Telia `prointernet` 5G) while allowing all outbound connections normally. |
+
 ## Flatpak (`flatpak`)
 
 Skipped automatically if `flatpak` is not installed (and `fedora-remote` is skipped if no `fedora` remote is configured).
