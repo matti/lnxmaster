@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 /// Configures this Linux desktop with lnxmaster's built-in settings.
 ///
-/// With no arguments, every setting is applied (using sudo if a system-wide sysctl needs changing).
+/// With no arguments, every setting is applied (using sudo if a system-wide setting needs changing).
 /// Safe to re-run (idempotent). Nothing to configure.
 #[derive(Parser)]
 #[command(

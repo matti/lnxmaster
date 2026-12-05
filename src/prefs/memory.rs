@@ -12,6 +12,8 @@ pub struct MemoryPrefs {
     pub failing_keys: HashSet<String>,
     /// Keys whose reads fail, to exercise read error paths.
     pub failing_reads: HashSet<String>,
+    /// Keys skipped with a reason, to exercise non-applicable setting paths.
+    pub skipped_keys: HashMap<String, String>,
     pub writes: usize,
 }
 
@@ -28,6 +30,10 @@ impl MemoryPrefs {
 }
 
 impl Prefs for MemoryPrefs {
+    fn skip_reason(&self, _schema: &str, key: &str) -> Option<String> {
+        self.skipped_keys.get(key).cloned()
+    }
+
     fn read(&self, schema: &str, key: &str) -> Result<Option<Value>> {
         if self.failing_reads.contains(key) {
             return Err(Error(format!("simulated read error: {key}")));

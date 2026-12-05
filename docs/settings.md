@@ -31,6 +31,27 @@ GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and
 |---|---|---|---|
 | `fs.inotify.max_user_instances` | `u` (uint64) | `>= 1024` | Maximum inotify instances per user (Linux kernel default `128`). Modern desktops running terminals, IDEs, file watchers and agents easily exceed 128 instances and fail with `Too many open files (os error 24)`. Higher values already configured on the system are left untouched. Persisted in `/etc/sysctl.d/99-lnxmaster.conf` and applied live to `/proc/sys/fs/inotify/max_user_instances`. |
 
+## Flatpak (`flatpak`)
+
+Skipped automatically if `flatpak` is not installed (and `fedora-remote` is skipped if no `fedora` remote is configured).
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `flathub` | `b` (bool) | `true` | Ensure the system `flathub` remote exists, is enabled, and is unfiltered (`--no-filter`) so full upstream apps (including multimedia codecs) are available. |
+| `fedora-remote` | `b` (bool) | `false` | Disable the `fedora` Flatpak remote (`--disable fedora`). Fedora's own Flatpak builds (such as `org.videolan.vlc`) strip patented video codecs like H.264 and H.265; disabling it makes GNOME Software and `flatpak install` use Flathub instead. |
+
+## Fedora multimedia codecs (`fedora-codecs`)
+
+Applied on mutable Fedora installations (`ID=fedora` in `/etc/os-release`, not `rpm-ostree`) using read-only `rpm -q` checks and `sudo dnf` only when packages need installing or swapping. Automatically skipped on non-Fedora distros, immutable Fedora, and non-matching GPU vendors.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `rpmfusion` | `b` (bool) | `true` | Install `rpmfusion-free-release` and `rpmfusion-nonfree-release` for the current Fedora `VERSION_ID`. |
+| `ffmpeg` | `b` (bool) | `true` | Swap Fedora's codec-stripped `ffmpeg-free` for full `ffmpeg` (from RPM Fusion Free, `--allowerasing`). Restores H.264, H.265/HEVC, AAC and other codecs for GNOME Video Player (Showtime), browsers, Nautilus video thumbnails, and `ffmpeg` CLI. |
+| `gstreamer` | `b` (bool) | `true` | Install `gstreamer1-plugins-bad-freeworld`, `gstreamer1-plugins-ugly`, and `gstreamer1-plugin-libav` so GStreamer apps play common video formats without missing-plugin errors. |
+| `vaapi-intel` | `b` (bool) | `true` | When an Intel display controller (`0x8086`) is present in `/sys/bus/pci/devices`, swap `libva-intel-media-driver` for RPM Fusion Nonfree's `intel-media-driver` to enable hardware-accelerated H.264/H.265 VA-API decoding. |
+| `vaapi-amd` | `b` (bool) | `true` | When an AMD display controller (`0x1002`) is present in `/sys/bus/pci/devices`, swap `mesa-va-drivers` for `mesa-va-drivers-freeworld` to enable hardware-accelerated H.264/H.265 VA-API decoding. |
+
 ## Verification on Fedora Linux 45 (Workstation Edition, GNOME Wayland), 2026-12
 
 Checked live on the workstation:

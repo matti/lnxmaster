@@ -14,6 +14,8 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Unchanged,
+    /// Setting does not apply to this system (for example a different OS or GPU vendor).
+    Skipped(String),
     /// Dry-run: differs, nothing written.
     WouldChange,
     Changed,
@@ -89,6 +91,13 @@ pub fn apply<'a>(prefs: &mut impl Prefs, settings: &'a [Setting], mode: Mode) ->
         .iter()
         .map(|setting| {
             let (schema, key, desired) = (setting.schema, setting.key, &setting.value);
+            if let Some(reason) = prefs.skip_reason(schema, key) {
+                return Entry {
+                    setting,
+                    old: None,
+                    status: Status::Skipped(reason),
+                };
+            }
             let (old, status) = reconcile(prefs.read(schema, key), setting, mode, || {
                 prefs.write(schema, key, desired)
             });
@@ -257,5 +266,21 @@ mod tests {
             Some(&Uint(1024))
         );
         assert_eq!(lower.writes, 1);
+    }
+
+    #[test]
+    fn skipped_settings_are_reported_and_not_written() {
+        let mut p = all_set();
+        p.skipped_keys
+            .insert("delay".into(), "not applicable".into());
+        let o = apply(&mut p, TABLE, Mode::Apply);
+        assert_eq!(
+            o.entries[1].status,
+            Status::Skipped("not applicable".into())
+        );
+        assert_eq!(o.entries[1].old, None);
+        assert!(!o.entries[1].differs());
+        assert!(!o.has_failures());
+        assert_eq!(p.writes, 0);
     }
 }

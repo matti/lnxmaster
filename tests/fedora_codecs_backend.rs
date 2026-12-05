@@ -1,0 +1,288 @@
+//! Integration tests for the Fedora multimedia codecs backend against isolated fake
+//! `os-release`, sysfs PCI, `rpm`, and `dnf` scripts. Never touches the host OS or invokes `sudo`.
+
+use lnxmaster::apply::{Mode, Status, apply};
+use lnxmaster::prefs::FedoraCodecs;
+use lnxmaster::settings::{Effect, FEDORA_CODECS_SCHEMA, Match, Setting};
+use lnxmaster::value::Value;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "lnxmaster-codecs-{label}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const CODEC_SETTINGS: &[Setting] = &[
+    Setting {
+        schema: FEDORA_CODECS_SCHEMA,
+        key: "rpmfusion",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::Immediate,
+        description: "RPM Fusion",
+    },
+    Setting {
+        schema: FEDORA_CODECS_SCHEMA,
+        key: "ffmpeg",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::RelaunchApps,
+        description: "Full FFmpeg",
+    },
+    Setting {
+        schema: FEDORA_CODECS_SCHEMA,
+        key: "gstreamer",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::RelaunchApps,
+        description: "GStreamer plugins",
+    },
+    Setting {
+        schema: FEDORA_CODECS_SCHEMA,
+        key: "vaapi-intel",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::RelaunchApps,
+        description: "Intel VA-API",
+    },
+    Setting {
+        schema: FEDORA_CODECS_SCHEMA,
+        key: "vaapi-amd",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::RelaunchApps,
+        description: "AMD VA-API",
+    },
+];
+
+fn write_mock_rpm_dnf(dir: &Path, initial_pkgs: &[&str]) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let db = dir.join("rpmdb.txt");
+    let log = dir.join("dnf.log");
+    let mut contents = String::new();
+    for pkg in initial_pkgs {
+        contents.push_str(pkg);
+        contents.push('\n');
+    }
+    fs::write(&db, contents).unwrap();
+    fs::write(&log, "").unwrap();
+
+    let rpm = dir.join("rpm");
+    let rpm_body = format!(
+        r#"#!/bin/sh
+set -eu
+DB="{}"
+if [ "$1" != "-q" ]; then
+  echo "unexpected rpm args: $*" >&2
+  exit 2
+fi
+shift
+for pkg in "$@"; do
+  if ! grep -qxF "$pkg" "$DB"; then
+    exit 1
+  fi
+done
+"#,
+        db.display()
+    );
+    fs::write(&rpm, rpm_body).unwrap();
+    fs::set_permissions(&rpm, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dnf = dir.join("dnf");
+    let dnf_body = format!(
+        r#"#!/bin/sh
+set -eu
+DB="{}"
+LOG="{}"
+printf '%s\n' "$*" >> "$LOG"
+cmd="$1"
+shift
+case "$cmd" in
+  install)
+    for arg in "$@"; do
+      case "$arg" in
+        -*) continue ;;
+        *rpmfusion-free-release-*) pkg="rpmfusion-free-release" ;;
+        *rpmfusion-nonfree-release-*) pkg="rpmfusion-nonfree-release" ;;
+        *) pkg="$arg" ;;
+      esac
+      grep -qxF "$pkg" "$DB" || printf '%s\n' "$pkg" >> "$DB"
+    done
+    ;;
+  swap)
+    old=""
+    new=""
+    for arg in "$@"; do
+      case "$arg" in
+        -*) continue ;;
+        *)
+          if [ -z "$old" ]; then old="$arg"
+          elif [ -z "$new" ]; then new="$arg"
+          fi
+          ;;
+      esac
+    done
+    grep -vxF "$old" "$DB" > "$DB.tmp" || true
+    printf '%s\n' "$new" >> "$DB.tmp"
+    mv "$DB.tmp" "$DB"
+    ;;
+  *)
+    echo "unexpected dnf command: $cmd" >&2
+    exit 1
+    ;;
+esac
+"#,
+        db.display(),
+        log.display()
+    );
+    fs::write(&dnf, dnf_body).unwrap();
+    fs::set_permissions(&dnf, fs::Permissions::from_mode(0o755)).unwrap();
+
+    (rpm, dnf, db, log)
+}
+
+fn seed_gpu(pci_dir: &Path, slot: &str, vendor: &str) {
+    let dev = pci_dir.join(slot);
+    fs::create_dir_all(&dev).unwrap();
+    fs::write(dev.join("class"), "0x030000\n").unwrap();
+    fs::write(dev.join("vendor"), format!("{vendor}\n")).unwrap();
+}
+
+#[test]
+fn fedora_intel_codecs_dry_run_apply_and_idempotency() {
+    let dir = TempDir::new("fedora-intel");
+    let os_release = dir.0.join("os-release");
+    fs::write(&os_release, "ID=fedora\nVERSION_ID=45\n").unwrap();
+    let pci = dir.0.join("pci");
+    seed_gpu(&pci, "0000:00:02.0", "0x8086");
+
+    let (rpm, dnf, _db, log) = write_mock_rpm_dnf(
+        &dir.0,
+        &[
+            "ffmpeg-free",
+            "gstreamer1-plugin-libav",
+            "libva-intel-media-driver",
+        ],
+    );
+    let gst_cache = dir.0.join("gst-cache");
+    fs::create_dir_all(&gst_cache).unwrap();
+    fs::write(gst_cache.join("registry.x86_64.bin"), "stale").unwrap();
+
+    let mut backend =
+        FedoraCodecs::with_test_env(&os_release, dir.0.join("no-ostree"), &pci, &rpm, &dnf)
+            .with_gstreamer_cache_dir(&gst_cache);
+
+    let dry = apply(&mut backend, CODEC_SETTINGS, Mode::DryRun);
+    assert!(!dry.has_failures(), "dry-run failed: {:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert_eq!(dry.entries[1].status, Status::WouldChange);
+    assert_eq!(dry.entries[2].status, Status::WouldChange);
+    assert_eq!(dry.entries[3].status, Status::WouldChange);
+    assert_eq!(
+        dry.entries[4].status,
+        Status::Skipped("no AMD GPU detected".into())
+    );
+    assert!(fs::read_to_string(&log).unwrap().is_empty());
+    assert!(gst_cache.exists(), "dry-run must not clear gstreamer cache");
+
+    let first = apply(&mut backend, CODEC_SETTINGS, Mode::Apply);
+    assert!(!first.has_failures(), "apply failed: {:?}", first.entries);
+    assert!(
+        !gst_cache.exists(),
+        "apply must clear stale gstreamer registry cache after codec swaps"
+    );
+    assert_eq!(first.entries[0].status, Status::Changed);
+    assert_eq!(first.entries[1].status, Status::Changed);
+    assert_eq!(first.entries[2].status, Status::Changed);
+    assert_eq!(first.entries[3].status, Status::Changed);
+    assert_eq!(
+        first.entries[4].status,
+        Status::Skipped("no AMD GPU detected".into())
+    );
+    assert!(first.needs_relaunch());
+
+    let dnf_calls = fs::read_to_string(&log).unwrap();
+    assert!(dnf_calls.contains("rpmfusion-free-release-45.noarch.rpm"));
+    assert!(dnf_calls.contains("rpmfusion-nonfree-release-45.noarch.rpm"));
+    assert!(dnf_calls.contains("swap -y ffmpeg-free ffmpeg --allowerasing"));
+    assert!(dnf_calls.contains(
+        "gstreamer1-plugins-bad-freeworld gstreamer1-plugins-ugly gstreamer1-plugin-libav"
+    ));
+    assert!(
+        dnf_calls.contains("swap -y libva-intel-media-driver intel-media-driver --allowerasing")
+    );
+
+    let second = apply(&mut backend, CODEC_SETTINGS, Mode::Apply);
+    assert!(!second.has_failures());
+    assert_eq!(second.entries[0].status, Status::Unchanged);
+    assert_eq!(second.entries[1].status, Status::Unchanged);
+    assert_eq!(second.entries[2].status, Status::Unchanged);
+    assert_eq!(second.entries[3].status, Status::Unchanged);
+    assert_eq!(
+        second.entries[4].status,
+        Status::Skipped("no AMD GPU detected".into())
+    );
+}
+
+#[test]
+fn non_fedora_skips_all_codec_settings() {
+    let dir = TempDir::new("ubuntu");
+    let os_release = dir.0.join("os-release");
+    fs::write(&os_release, "ID=ubuntu\nVERSION_ID=\"24.04\"\n").unwrap();
+    let mut backend = FedoraCodecs::with_test_env(
+        &os_release,
+        dir.0.join("no-ostree"),
+        dir.0.join("pci"),
+        dir.0.join("rpm"),
+        dir.0.join("dnf"),
+    );
+
+    let outcome = apply(&mut backend, CODEC_SETTINGS, Mode::Apply);
+    assert!(!outcome.has_failures());
+    assert!(
+        outcome
+            .entries
+            .iter()
+            .all(|e| e.status == Status::Skipped("not Fedora".into()))
+    );
+}
+
+#[test]
+fn ostree_fedora_is_skipped() {
+    let dir = TempDir::new("silverblue");
+    let os_release = dir.0.join("os-release");
+    fs::write(&os_release, "ID=fedora\nVERSION_ID=45\n").unwrap();
+    let ostree = dir.0.join("ostree-booted");
+    fs::write(&ostree, "").unwrap();
+    let mut backend = FedoraCodecs::with_test_env(
+        &os_release,
+        &ostree,
+        dir.0.join("pci"),
+        dir.0.join("rpm"),
+        dir.0.join("dnf"),
+    );
+
+    let outcome = apply(&mut backend, CODEC_SETTINGS, Mode::Apply);
+    assert!(!outcome.has_failures());
+    assert!(outcome.entries.iter().all(|e| {
+        e.status == Status::Skipped("immutable Fedora (rpm-ostree) not supported".into())
+    }));
+}

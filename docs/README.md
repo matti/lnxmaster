@@ -29,6 +29,7 @@ One line per setting:
 unchanged    org.gnome.desktop.peripherals.keyboard repeat = true  - Key repeat enabled
 changed      org.gnome.desktop.peripherals.keyboard delay: 500 -> 225  - Delay before repeat: 225 ms (GNOME default 500 ms)
 would change org.gnome.desktop.peripherals.keyboard repeat-interval: 30 -> 25  - Key repeat interval: 25 ms (GNOME default 30 ms)
+skipped      fedora-codecs vaapi-amd (no AMD GPU detected)  - Install AMD VA-API full hardware video driver (mesa-va-drivers-freeworld)
 ERROR        <schema> <key>: <reason>  - <description>
 ```
 
@@ -50,6 +51,12 @@ setting requires it).
 - Each `sysctl` value is read from `/proc/sys/...` (no root needed for reads or `--dry-run`). When a
   change is needed, `lnxmaster` updates `/etc/sysctl.d/99-lnxmaster.conf` and applies the value live
   to `/proc/sys/...` (invoking `sudo` if not already root), then reads it back to verify.
+- Each `flatpak` setting inspects system remotes with `flatpak remotes --system --show-disabled` and
+  uses `flatpak remote-add` / `flatpak remote-modify` (with `sudo` fallback when needed) to keep
+  unfiltered Flathub enabled and Fedora's codec-stripped Flatpak remote disabled.
+- Each `fedora-codecs` setting checks installed packages with `rpm -q` (no root, no network) and
+  runs `sudo dnf` only on mutable Fedora systems when packages need installing or swapping. Non-Fedora
+  distros and non-matching GPU vendors are skipped automatically.
 - Each write is read back to catch silently rejected writes (for example dconf system locks).
 - GSettings persists changes to dconf and notifies GNOME Shell / Mutter immediately over D-Bus, so
   keyboard repeat changes apply live without logging out.

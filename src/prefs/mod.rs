@@ -1,30 +1,41 @@
-//! Preference storage abstraction. The real backends talk to GSettings and Linux sysctl;
-//! unit tests use the in-memory fake.
+//! Preference storage abstraction. The real backends talk to GSettings, Linux sysctl,
+//! Flatpak, and Fedora multimedia codecs; unit tests use the in-memory fake.
 
+pub mod fedora_codecs;
+pub mod flatpak;
 mod gsettings;
 #[cfg(test)]
 pub mod memory;
 pub mod sysctl;
 
+pub use fedora_codecs::FedoraCodecs;
+pub use flatpak::Flatpak;
 pub use gsettings::GSettings;
 pub use sysctl::Sysctl;
 
 use crate::error::Result;
-use crate::settings::SYSCTL_SCHEMA;
+use crate::settings::{FEDORA_CODECS_SCHEMA, FLATPAK_SCHEMA, SYSCTL_SCHEMA};
 use crate::value::Value;
 
 /// Minimal preferences backend.
 pub trait Prefs {
+    /// Optional reason why this setting does not apply to the current system.
+    fn skip_reason(&self, _schema: &str, _key: &str) -> Option<String> {
+        None
+    }
     /// Current value, or `None` if the key is not set.
     fn read(&self, schema: &str, key: &str) -> Result<Option<Value>>;
     fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()>;
 }
 
-/// Dispatches `sysctl` settings to [`Sysctl`] and all other schemas to [`GSettings`].
+/// Dispatches `sysctl`, `flatpak`, and `fedora-codecs` settings to their dedicated backends
+/// and all other schemas to [`GSettings`].
 #[derive(Debug, Default)]
 pub struct SystemPrefs {
     gsettings: GSettings,
     sysctl: Sysctl,
+    flatpak: Flatpak,
+    fedora_codecs: FedoraCodecs,
 }
 
 impl SystemPrefs {
@@ -32,28 +43,51 @@ impl SystemPrefs {
         Self {
             gsettings: GSettings::new(),
             sysctl: Sysctl::new(),
+            flatpak: Flatpak::new(),
+            fedora_codecs: FedoraCodecs::new(),
         }
     }
 
-    pub fn with_backends(gsettings: GSettings, sysctl: Sysctl) -> Self {
-        Self { gsettings, sysctl }
+    pub fn with_backends(
+        gsettings: GSettings,
+        sysctl: Sysctl,
+        flatpak: Flatpak,
+        fedora_codecs: FedoraCodecs,
+    ) -> Self {
+        Self {
+            gsettings,
+            sysctl,
+            flatpak,
+            fedora_codecs,
+        }
     }
 }
 
 impl Prefs for SystemPrefs {
+    fn skip_reason(&self, schema: &str, key: &str) -> Option<String> {
+        match schema {
+            SYSCTL_SCHEMA => self.sysctl.skip_reason(schema, key),
+            FLATPAK_SCHEMA => self.flatpak.skip_reason(schema, key),
+            FEDORA_CODECS_SCHEMA => self.fedora_codecs.skip_reason(schema, key),
+            _ => self.gsettings.skip_reason(schema, key),
+        }
+    }
+
     fn read(&self, schema: &str, key: &str) -> Result<Option<Value>> {
-        if schema == SYSCTL_SCHEMA {
-            self.sysctl.read(schema, key)
-        } else {
-            self.gsettings.read(schema, key)
+        match schema {
+            SYSCTL_SCHEMA => self.sysctl.read(schema, key),
+            FLATPAK_SCHEMA => self.flatpak.read(schema, key),
+            FEDORA_CODECS_SCHEMA => self.fedora_codecs.read(schema, key),
+            _ => self.gsettings.read(schema, key),
         }
     }
 
     fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()> {
-        if schema == SYSCTL_SCHEMA {
-            self.sysctl.write(schema, key, value)
-        } else {
-            self.gsettings.write(schema, key, value)
+        match schema {
+            SYSCTL_SCHEMA => self.sysctl.write(schema, key, value),
+            FLATPAK_SCHEMA => self.flatpak.write(schema, key, value),
+            FEDORA_CODECS_SCHEMA => self.fedora_codecs.write(schema, key, value),
+            _ => self.gsettings.write(schema, key, value),
         }
     }
 }

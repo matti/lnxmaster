@@ -2,9 +2,9 @@
 
 - Rust CLI, edition 2024. `lnxmaster` applies built-in GNOME/Linux desktop settings; `-n/--dry-run` writes nothing.
 - NEVER run `lnxmaster` without `--dry-run` on a dev machine: it changes live settings.
-- Tests must never touch the user's real dconf database, `/proc/sys`, or `/etc/sysctl.d`; integration tests use `GSettings::with_keyfile_dir` (`GSETTINGS_BACKEND=keyfile`) and `Sysctl::with_dirs` in temp directories only.
+- Tests must never touch the user's real dconf database, `/proc/sys`, `/etc/sysctl.d`, Flatpak remotes, or system RPM/DNF packages; integration tests use `GSettings::with_keyfile_dir` (`GSETTINGS_BACKEND=keyfile`), `Sysctl::with_dirs`, `Flatpak::with_bin`, and `FedoraCodecs::with_test_env` in temp directories only.
 - Zero config: no config files, no prompts, settings live in `src/settings.rs` (`SETTINGS`, one line each).
-- Prefs via `gsettings` CLI (`src/prefs/gsettings.rs`) and Linux `/proc/sys` + `/etc/sysctl.d/99-lnxmaster.conf` (`src/prefs/sysctl.rs`, using `sudo` only when a sysctl write needs root) so release binaries can be statically linked with musl and work across Linux distros without `libgio` / `glibc` ABI coupling. Each write is read back to verify it took effect.
+- Prefs via `gsettings` CLI (`src/prefs/gsettings.rs`), Linux `/proc/sys` + `/etc/sysctl.d/99-lnxmaster.conf` (`src/prefs/sysctl.rs`), `flatpak` CLI (`src/prefs/flatpak.rs`), and Fedora `rpm`/`dnf` (`src/prefs/fedora_codecs.rs`, using `sudo` only when a write needs root) so release binaries can be statically linked with musl and work across Linux distros without `libgio` / `glibc` ABI coupling. Each write is read back to verify it took effect. Non-applicable settings (such as Fedora codecs on Ubuntu or AMD VA-API on Intel) are reported as `skipped`.
 - Comparison via `Value::satisfies`: strict and type-aware (`Int(225)` does not satisfy `Uint(225)`, `Int(0)` does not satisfy `Bool(false)`).
 - User-facing output in English. No em/en dashes anywhere.
 - Gate: `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test`.

@@ -45,6 +45,8 @@ impl Setting {
 }
 
 pub const SYSCTL_SCHEMA: &str = "sysctl";
+pub const FLATPAK_SCHEMA: &str = "flatpak";
+pub const FEDORA_CODECS_SCHEMA: &str = "fedora-codecs";
 
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
 const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
@@ -114,7 +116,39 @@ const fn sysctl_min(
     }
 }
 
-use Effect::Immediate;
+const fn flatpak(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: FLATPAK_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn fedora_codec(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: FEDORA_CODECS_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+use Effect::{Immediate, RelaunchApps};
 use Value::{Bool, Str, Uint};
 
 #[rustfmt::skip]
@@ -133,6 +167,17 @@ pub const SETTINGS: &[Setting] = &[
 
     // Kernel limits: Linux default 128 inotify instances is easily exhausted by terminals, IDEs and agents.
     sysctl_min("fs.inotify.max_user_instances", Uint(1024), Immediate, "Inotify instances per user: at least 1024 (Linux default 128)"),
+
+    // Flatpak: prefer unfiltered Flathub over Fedora's codec-stripped Flatpaks.
+    flatpak("flathub", Bool(true), Immediate, "Enable unfiltered Flathub system remote"),
+    flatpak("fedora-remote", Bool(false), Immediate, "Disable Fedora Flatpaks remote (prefer Flathub codecs)"),
+
+    // Fedora multimedia codecs: Fedora strips H.264/H.265/HEVC/VA-API from default repos.
+    fedora_codec("rpmfusion", Bool(true), Immediate, "Enable RPM Fusion Free and Nonfree repositories"),
+    fedora_codec("ffmpeg", Bool(true), RelaunchApps, "Install full FFmpeg (H.264/H.265/AAC codecs replacing ffmpeg-free)"),
+    fedora_codec("gstreamer", Bool(true), RelaunchApps, "Install GStreamer full codec plugins (bad-freeworld, ugly, libav)"),
+    fedora_codec("vaapi-intel", Bool(true), RelaunchApps, "Install Intel VA-API full hardware video driver (intel-media-driver)"),
+    fedora_codec("vaapi-amd", Bool(true), RelaunchApps, "Install AMD VA-API full hardware video driver (mesa-va-drivers-freeworld)"),
 ];
 
 #[cfg(test)]
@@ -202,5 +247,21 @@ mod tests {
         assert!(setting.satisfied_by(&Uint(1024)));
         assert!(setting.satisfied_by(&Uint(2048)));
         assert!(!setting.satisfied_by(&Value::Int(2048)));
+    }
+
+    #[test]
+    fn flatpak_and_fedora_codecs_ordering_and_values() {
+        let pos = |schema, key| {
+            SETTINGS
+                .iter()
+                .position(|s| s.schema == schema && s.key == key)
+                .unwrap_or_else(|| panic!("missing setting {schema} {key}"))
+        };
+        assert!(pos(FLATPAK_SCHEMA, "flathub") < pos(FLATPAK_SCHEMA, "fedora-remote"));
+        let rpmfusion = pos(FEDORA_CODECS_SCHEMA, "rpmfusion");
+        assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "ffmpeg"));
+        assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "gstreamer"));
+        assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-intel"));
+        assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-amd"));
     }
 }

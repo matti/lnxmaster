@@ -2,7 +2,7 @@
 //! `GSETTINGS_BACKEND=keyfile` directory. Never touches the user's real dconf database.
 
 use lnxmaster::apply::{Mode, Status, apply};
-use lnxmaster::prefs::{GSettings, Prefs, Sysctl, SystemPrefs};
+use lnxmaster::prefs::{FedoraCodecs, Flatpak, GSettings, Prefs, Sysctl, SystemPrefs};
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
 use std::borrow::Cow;
@@ -40,9 +40,20 @@ fn system_backends_round_trip_and_idempotency() {
     fs::create_dir_all(inotify_path.parent().unwrap()).expect("create fake proc dir");
     fs::write(&inotify_path, "128\n").expect("seed fake proc value");
 
+    let os_release = dir.0.join("os-release");
+    fs::write(&os_release, "ID=ubuntu\nVERSION_ID=\"24.04\"\n").expect("seed fake os-release");
+
     let mut prefs = SystemPrefs::with_backends(
         GSettings::with_keyfile_dir(&dir.0),
         Sysctl::with_dirs(&proc_sys, &sysctl_d),
+        Flatpak::with_bin(dir.0.join("no-flatpak")),
+        FedoraCodecs::with_test_env(
+            &os_release,
+            dir.0.join("no-ostree"),
+            dir.0.join("no-pci"),
+            dir.0.join("no-rpm"),
+            dir.0.join("no-dnf"),
+        ),
     );
 
     // Dry-run against fresh defaults reports changes without writing.
@@ -117,12 +128,15 @@ fn system_backends_round_trip_and_idempotency() {
         "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\n"
     );
 
-    // Running again is a no-op: every entry is unchanged.
+    // Running again is a no-op: every applicable entry is unchanged, non-applicable entries stay skipped.
     let second = apply(&mut prefs, SETTINGS, Mode::Apply);
     assert!(!second.has_failures());
     assert!(
-        second.entries.iter().all(|e| e.status == Status::Unchanged),
-        "expected all unchanged, got: {:?}",
+        second
+            .entries
+            .iter()
+            .all(|e| matches!(e.status, Status::Unchanged | Status::Skipped(_))),
+        "expected all unchanged or skipped, got: {:?}",
         second.entries
     );
 }

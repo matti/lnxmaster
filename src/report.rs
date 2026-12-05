@@ -23,6 +23,7 @@ pub fn line(e: &Entry) -> String {
             let actual = e.old.as_ref().unwrap_or(desired);
             ("unchanged", format!("{} = {actual}", target(e)))
         }
+        Status::Skipped(reason) => ("skipped", format!("{} ({reason})", target(e))),
         Status::WouldChange => (
             "would change",
             format!("{}: {}", target(e), transition(e.old.as_ref(), desired)),
@@ -40,13 +41,19 @@ pub fn summary(o: &Outcome) -> Vec<String> {
     let dry = o.mode == Mode::DryRun;
     let differ = o.count(|s| matches!(s, Status::Changed | Status::WouldChange));
     let same = o.count(|s| *s == Status::Unchanged);
+    let skipped = o.count(|s| matches!(s, Status::Skipped(_)));
     let failed = o.count(|s| matches!(s, Status::Failed(_)));
+    let skipped_part = if skipped > 0 {
+        format!(", skipped: {skipped}")
+    } else {
+        String::new()
+    };
     let mut out = vec![if dry {
         format!(
-            "Dry run, nothing written. Would change: {differ}, unchanged: {same}, errors: {failed}."
+            "Dry run, nothing written. Would change: {differ}, unchanged: {same}{skipped_part}, errors: {failed}."
         )
     } else {
-        format!("Done. Changed: {differ}, unchanged: {same}, errors: {failed}.")
+        format!("Done. Changed: {differ}, unchanged: {same}{skipped_part}, errors: {failed}.")
     }];
     if o.needs_relogin() {
         out.push("Some changes take effect only after you log out and back in.".into());
@@ -143,6 +150,21 @@ mod tests {
         assert_eq!(
             line(&o.entries[0]),
             "unchanged    sysctl fs.inotify.max_user_instances = 2048  - Inotify instances per user"
+        );
+    }
+
+    #[test]
+    fn skipped_line_and_summary() {
+        let mut p = MemoryPrefs::default();
+        p.skipped_keys.insert("delay".into(), "not Fedora".into());
+        let o = apply(&mut p, TABLE, Mode::Apply);
+        assert_eq!(
+            line(&o.entries[0]),
+            "skipped      org.gnome.desktop.peripherals.keyboard delay (not Fedora)  - Delay before repeat: 225 ms"
+        );
+        assert_eq!(
+            summary(&o),
+            vec!["Done. Changed: 0, unchanged: 0, skipped: 1, errors: 0."]
         );
     }
 }
