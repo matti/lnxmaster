@@ -61,7 +61,7 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `reboot-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog (`iTCO_wdt`) for 30 seconds during reboot (default `10min`). If a wedged kernel driver deadlocks inside `device_shutdown()`, the hardware watchdog forces a reset automatically in 30 seconds instead of hanging indefinitely. |
 | `kexec-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog for 30 seconds during `kexec` transitions as well. |
 | `modemmanager-fast-stop` | `b` (bool) | `true` | Cap `ModemManager.service` `TimeoutStopSec=10s` and set `TimeoutStopFailureMode=terminate` so WWAN sleep-preparation timeouts during reboot do not burn 45 seconds and dump a core file. |
-| `vt4-raw-getty` | `b` (bool) | `true` | Mask `kmsconvt@tty4.service` and enable `getty@tty4.service` so `vt4` is guaranteed to remain a pure kernel text TTY rescue shell with zero `kmscon`, DRM, or Wayland dependencies. |
+| `vt9-raw-getty` | `b` (bool) | `true` | Mask `kmsconvt@tty9.service` and enable `getty@tty9.service` so `vt9` (the rightmost VT) is guaranteed to remain a pure kernel text TTY rescue shell with zero `kmscon`, DRM, or Wayland dependencies. |
 | `vt3-bareland` | `b` (bool) | `true` | When `~/.local/bin/bareland` is installed, install and enable `/etc/systemd/system/bareland-vt3.service` and mask `kmsconvt@tty3.service` so `vt3` runs the minimalist `bareland` Wayland HMI compositor. Skipped automatically when `bareland` is not installed. |
 
 ## Virtual console (`vconsole`)

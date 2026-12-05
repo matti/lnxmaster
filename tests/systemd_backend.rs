@@ -232,7 +232,7 @@ fn systemd_missing_binary_is_skipped() {
 }
 
 #[test]
-fn vt4_raw_getty_and_vt3_bareland_apply_idempotently() {
+fn vt9_raw_getty_and_vt3_bareland_apply_idempotently() {
     let dir = TempDir::new("vt");
     let etc_dir = dir.0.join("etc-systemd");
     let state_dir = dir.0.join("vt-state");
@@ -300,11 +300,11 @@ esac
     let vt_settings = &[
         Setting {
             schema: SYSTEMD_SCHEMA,
-            key: "vt4-raw-getty",
+            key: "vt9-raw-getty",
             value: Value::Bool(true),
             matching: Match::Exact,
             effect: Effect::Immediate,
-            description: "Dedicate vt4 to raw agetty rescue shell",
+            description: "Dedicate vt9 to raw agetty rescue shell",
         },
         Setting {
             schema: SYSTEMD_SCHEMA,
@@ -339,7 +339,7 @@ esac
     assert_eq!(first.entries[1].status, Status::Changed);
     assert!(sd.bareland_vt3_unit_path().is_file());
     assert_eq!(
-        fs::read_link(etc_dir.join("system/kmsconvt@tty4.service")).unwrap(),
+        fs::read_link(etc_dir.join("system/kmsconvt@tty9.service")).unwrap(),
         Path::new("/dev/null")
     );
     assert_eq!(

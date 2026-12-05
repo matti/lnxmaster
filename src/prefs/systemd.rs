@@ -20,10 +20,10 @@ const MODEMMANAGER_UNIT: &str = "ModemManager.service";
 const MODEMMANAGER_TIMEOUT: &str = "10s";
 const MODEMMANAGER_FAILURE_MODE: &str = "terminate";
 const GETTY_TEMPLATE_UNIT: &str = "getty@.service";
-const GETTY_TTY4_UNIT: &str = "getty@tty4.service";
+const GETTY_TTY9_UNIT: &str = "getty@tty9.service";
 const KMSCON_TEMPLATE_UNIT: &str = "kmsconvt@.service";
 const KMSCON_TTY3_UNIT: &str = "kmsconvt@tty3.service";
-const KMSCON_TTY4_UNIT: &str = "kmsconvt@tty4.service";
+const KMSCON_TTY9_UNIT: &str = "kmsconvt@tty9.service";
 const BARELAND_VT3_UNIT: &str = "bareland-vt3.service";
 
 #[derive(Debug)]
@@ -222,20 +222,20 @@ WantedBy=multi-user.target\n",
         }
     }
 
-    fn apply_vt4_raw_getty(&self) -> Result<()> {
+    fn apply_vt9_raw_getty(&self) -> Result<()> {
         let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
         if !self.allow_sudo {
             if has_kmscon {
-                let _ = self.run_systemctl(&["disable", "--now", KMSCON_TTY4_UNIT]);
-                self.run_systemctl(&["mask", KMSCON_TTY4_UNIT])?;
+                let _ = self.run_systemctl(&["disable", "--now", KMSCON_TTY9_UNIT]);
+                self.run_systemctl(&["mask", KMSCON_TTY9_UNIT])?;
             }
-            return self.run_systemctl(&["enable", "--now", GETTY_TTY4_UNIT]);
+            return self.run_systemctl(&["enable", "--now", GETTY_TTY9_UNIT]);
         }
 
         let script = if has_kmscon {
-            "\"$1\" disable --now kmsconvt@tty4.service >/dev/null 2>&1 || true; \"$1\" mask kmsconvt@tty4.service && \"$1\" enable --now getty@tty4.service"
+            "\"$1\" disable --now kmsconvt@tty9.service >/dev/null 2>&1 || true; \"$1\" mask kmsconvt@tty9.service && \"$1\" enable --now getty@tty9.service"
         } else {
-            "\"$1\" enable --now getty@tty4.service"
+            "\"$1\" enable --now getty@tty9.service"
         };
         let status = Command::new("sudo")
             .args(["--", "sh", "-c", script, "_"])
@@ -244,7 +244,7 @@ WantedBy=multi-user.target\n",
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .status()
-            .map_err(|err| Error(format!("failed to configure vt4 raw getty via sudo: {err}")))?;
+            .map_err(|err| Error(format!("failed to configure vt9 raw getty via sudo: {err}")))?;
         if status.success() {
             Ok(())
         } else {
@@ -449,7 +449,7 @@ impl Prefs for Systemd {
         if key == "modemmanager-fast-stop" && !self.unit_installed(MODEMMANAGER_UNIT) {
             return Some("ModemManager not installed".into());
         }
-        if key == "vt4-raw-getty" && !self.unit_installed(GETTY_TEMPLATE_UNIT) {
+        if key == "vt9-raw-getty" && !self.unit_installed(GETTY_TEMPLATE_UNIT) {
             return Some("getty@.service not installed".into());
         }
         if key == "vt3-bareland" && !self.bareland_bin.is_file() {
@@ -479,11 +479,11 @@ impl Prefs for Systemd {
                     && mode.as_deref() == Some(MODEMMANAGER_FAILURE_MODE);
                 Ok(Some(Value::Bool(active)))
             }
-            "vt4-raw-getty" => {
+            "vt9-raw-getty" => {
                 let getty_enabled =
-                    self.is_enabled_state(GETTY_TTY4_UNIT).as_deref() == Some("enabled");
+                    self.is_enabled_state(GETTY_TTY9_UNIT).as_deref() == Some("enabled");
                 let kmscon_clear = !self.unit_installed(KMSCON_TEMPLATE_UNIT)
-                    || self.is_unit_masked(KMSCON_TTY4_UNIT);
+                    || self.is_unit_masked(KMSCON_TTY9_UNIT);
                 Ok(Some(Value::Bool(getty_enabled && kmscon_clear)))
             }
             "vt3-bareland" => {
@@ -529,8 +529,8 @@ impl Prefs for Systemd {
                 let path = self.modemmanager_dropin();
                 self.remove_dropin_and_reload(&path)?;
             }
-            ("vt4-raw-getty", Value::Bool(true)) => {
-                self.apply_vt4_raw_getty()?;
+            ("vt9-raw-getty", Value::Bool(true)) => {
+                self.apply_vt9_raw_getty()?;
             }
             ("vt3-bareland", Value::Bool(true)) => {
                 self.apply_vt3_bareland()?;

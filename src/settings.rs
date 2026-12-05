@@ -344,7 +344,7 @@ pub const SETTINGS: &[Setting] = &[
     systemd("reboot-watchdog", Str(Cow::Borrowed("30s")), Immediate, "Systemd hardware reboot watchdog: 30s (default 10min)"),
     systemd("kexec-watchdog", Str(Cow::Borrowed("30s")), Immediate, "Systemd hardware kexec watchdog: 30s"),
     systemd("modemmanager-fast-stop", Bool(true), Immediate, "Cap ModemManager stop timeout to 10s without abort coredump"),
-    systemd("vt4-raw-getty", Bool(true), Immediate, "Dedicate vt4 to raw agetty text rescue shell (no kmscon or graphics)"),
+    systemd("vt9-raw-getty", Bool(true), Immediate, "Dedicate vt9 (last VT) to raw agetty text rescue shell (no kmscon or graphics)"),
     systemd("vt3-bareland", Bool(true), Immediate, "Dedicate vt3 to bareland HMI compositor (mask kmsconvt@tty3)"),
 
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
