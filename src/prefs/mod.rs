@@ -1,10 +1,12 @@
 //! Preference storage abstraction. The real backends talk to GSettings, Linux sysctl,
-//! systemd drop-ins, virtual console (`vconsole.conf`), udev rules, firewalld, Flatpak,
-//! Fedora multimedia codecs, and startup apps; unit tests use the in-memory fake.
+//! systemd drop-ins, virtual console (`vconsole.conf`), user groups (`/etc/group`), udev rules,
+//! firewalld, Flatpak, Fedora multimedia codecs, and startup apps; unit tests use the in-memory
+//! fake.
 
 pub mod fedora_codecs;
 pub mod firewall;
 pub mod flatpak;
+pub mod groups;
 mod gsettings;
 #[cfg(test)]
 pub mod memory;
@@ -17,6 +19,7 @@ pub mod vconsole;
 pub use fedora_codecs::FedoraCodecs;
 pub use firewall::Firewall;
 pub use flatpak::Flatpak;
+pub use groups::Groups;
 pub use gsettings::GSettings;
 pub use startup::Startup;
 pub use sysctl::Sysctl;
@@ -26,8 +29,8 @@ pub use vconsole::Vconsole;
 
 use crate::error::Result;
 use crate::settings::{
-    FEDORA_CODECS_SCHEMA, FIREWALL_SCHEMA, FLATPAK_SCHEMA, STARTUP_SCHEMA, SYSCTL_SCHEMA,
-    SYSTEMD_SCHEMA, UDEV_SCHEMA, VCONSOLE_SCHEMA,
+    FEDORA_CODECS_SCHEMA, FIREWALL_SCHEMA, FLATPAK_SCHEMA, GROUPS_SCHEMA, STARTUP_SCHEMA,
+    SYSCTL_SCHEMA, SYSTEMD_SCHEMA, UDEV_SCHEMA, VCONSOLE_SCHEMA,
 };
 use crate::value::Value;
 
@@ -42,14 +45,16 @@ pub trait Prefs {
     fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()>;
 }
 
-/// Dispatches `sysctl`, `systemd`, `vconsole`, `udev`, `firewall`, `flatpak`, `fedora-codecs`,
-/// and `startup` settings to their dedicated backends and all other schemas to [`GSettings`].
+/// Dispatches `sysctl`, `systemd`, `vconsole`, `groups`, `udev`, `firewall`, `flatpak`,
+/// `fedora-codecs`, and `startup` settings to their dedicated backends and all other schemas to
+/// [`GSettings`].
 #[derive(Debug, Default)]
 pub struct SystemPrefs {
     gsettings: GSettings,
     sysctl: Sysctl,
     systemd: Systemd,
     vconsole: Vconsole,
+    groups: Groups,
     udev: Udev,
     firewall: Firewall,
     flatpak: Flatpak,
@@ -64,6 +69,7 @@ impl SystemPrefs {
             sysctl: Sysctl::new(),
             systemd: Systemd::new(),
             vconsole: Vconsole::new(),
+            groups: Groups::new(),
             udev: Udev::new(),
             firewall: Firewall::new(),
             flatpak: Flatpak::new(),
@@ -78,6 +84,7 @@ impl SystemPrefs {
         sysctl: Sysctl,
         systemd: Systemd,
         vconsole: Vconsole,
+        groups: Groups,
         udev: Udev,
         firewall: Firewall,
         flatpak: Flatpak,
@@ -89,6 +96,7 @@ impl SystemPrefs {
             sysctl,
             systemd,
             vconsole,
+            groups,
             udev,
             firewall,
             flatpak,
@@ -104,6 +112,7 @@ impl Prefs for SystemPrefs {
             SYSCTL_SCHEMA => self.sysctl.skip_reason(schema, key),
             SYSTEMD_SCHEMA => self.systemd.skip_reason(schema, key),
             VCONSOLE_SCHEMA => self.vconsole.skip_reason(schema, key),
+            GROUPS_SCHEMA => self.groups.skip_reason(schema, key),
             UDEV_SCHEMA => self.udev.skip_reason(schema, key),
             FIREWALL_SCHEMA => self.firewall.skip_reason(schema, key),
             FLATPAK_SCHEMA => self.flatpak.skip_reason(schema, key),
@@ -118,6 +127,7 @@ impl Prefs for SystemPrefs {
             SYSCTL_SCHEMA => self.sysctl.read(schema, key),
             SYSTEMD_SCHEMA => self.systemd.read(schema, key),
             VCONSOLE_SCHEMA => self.vconsole.read(schema, key),
+            GROUPS_SCHEMA => self.groups.read(schema, key),
             UDEV_SCHEMA => self.udev.read(schema, key),
             FIREWALL_SCHEMA => self.firewall.read(schema, key),
             FLATPAK_SCHEMA => self.flatpak.read(schema, key),
@@ -132,6 +142,7 @@ impl Prefs for SystemPrefs {
             SYSCTL_SCHEMA => self.sysctl.write(schema, key, value),
             SYSTEMD_SCHEMA => self.systemd.write(schema, key, value),
             VCONSOLE_SCHEMA => self.vconsole.write(schema, key, value),
+            GROUPS_SCHEMA => self.groups.write(schema, key, value),
             UDEV_SCHEMA => self.udev.write(schema, key, value),
             FIREWALL_SCHEMA => self.firewall.write(schema, key, value),
             FLATPAK_SCHEMA => self.flatpak.write(schema, key, value),

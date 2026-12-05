@@ -70,6 +70,14 @@ Updates `/etc/vconsole.conf` while preserving existing keys (such as `KEYMAP`) a
 |---|---|---|---|
 | `font` | `s` (string) | `'latarcyrheb-sun32'` | Use the 16x32 `latarcyrheb-sun32` console font instead of Fedora's tiny 8x16 `eurlatgr` so raw kernel `fbcon` (rescue shell, SAK fallback after killing `kmscon`, shutdown screen) stays legible on high-DPI 2.8K/4K panels. |
 
+## User groups (`groups`)
+
+Reads supplementary group membership from `/etc/group` (no root required) and adds missing memberships via `usermod -aG` (falling back to `sudo` when root is required; takes effect on the next login). Skipped automatically for `root`, when `usermod` is missing, or when the group does not exist.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `audio` | `b` (bool) | `true` | Add the desktop user to the `audio` group so `/dev/snd/*` remains accessible across virtual terminal (`vt`) switches. Without this, switching to an unlogged-in VT causes `systemd-logind` to revoke `uaccess` ACLs, making WirePlumber drop the sound card and GNOME flash a microphone-mute OSD on return. |
+
 ## Hardware power management (`udev`)
 
 Hardware-gated udev rules in `/etc/udev/rules.d/` reloaded with `udevadm control --reload-rules` without touching live sysfs attributes (takes effect cleanly on the next reboot). Skipped automatically on machines without matching hardware.

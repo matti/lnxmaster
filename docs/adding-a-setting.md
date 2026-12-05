@@ -28,7 +28,8 @@ Fields:
 
 - `schema`: GSettings schema ID (for example `org.gnome.desktop.peripherals.keyboard`),
   `SYSCTL_SCHEMA` (`"sysctl"`) for a kernel parameter, `SYSTEMD_SCHEMA` (`"systemd"`) for systemd
-  drop-ins, `VCONSOLE_SCHEMA` (`"vconsole"`) for `/etc/vconsole.conf`, `UDEV_SCHEMA` (`"udev"`)
+  drop-ins, `VCONSOLE_SCHEMA` (`"vconsole"`) for `/etc/vconsole.conf`, `GROUPS_SCHEMA` (`"groups"`)
+  for supplementary user groups in `/etc/group`, `UDEV_SCHEMA` (`"udev"`)
   for hardware-gated udev rules, `FIREWALL_SCHEMA` (`"firewall"`) for `firewalld`,
   `FLATPAK_SCHEMA` (`"flatpak"`) for Flatpak remotes, `FEDORA_CODECS_SCHEMA` (`"fedora-codecs"`)
   for Fedora multimedia codecs, or `STARTUP_SCHEMA` (`"startup"`) for login autostart apps and

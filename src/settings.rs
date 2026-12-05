@@ -49,6 +49,7 @@ impl Setting {
 pub const SYSCTL_SCHEMA: &str = "sysctl";
 pub const SYSTEMD_SCHEMA: &str = "systemd";
 pub const VCONSOLE_SCHEMA: &str = "vconsole";
+pub const GROUPS_SCHEMA: &str = "groups";
 pub const UDEV_SCHEMA: &str = "udev";
 pub const FIREWALL_SCHEMA: &str = "firewall";
 pub const FLATPAK_SCHEMA: &str = "flatpak";
@@ -165,6 +166,22 @@ const fn vconsole(
 ) -> Setting {
     Setting {
         schema: VCONSOLE_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn user_group(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: GROUPS_SCHEMA,
         key,
         value,
         matching: Match::Exact,
@@ -331,6 +348,10 @@ pub const SETTINGS: &[Setting] = &[
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
     // (rescue shell, SAK fallback, shutdown screen) is legible on high-DPI displays.
     vconsole("font", Str(Cow::Borrowed("latarcyrheb-sun32")), Immediate, "Virtual console font: latarcyrheb-sun32 (16x32 HiDPI fallback font)"),
+
+    // User groups: keep /dev/snd/* audio device access across VT switches so WirePlumber
+    // does not tear down ALSA or flash a mic-mute OSD when returning from an unlogged-in VT.
+    user_group("audio", Bool(true), Relogin, "Add user to audio group (keep audio access across VT switches)"),
 
     // Hardware power-management quirks (auto-skipped when matching hardware is absent):
     // - Intel DesignWare I2C hosting Sensel haptic touchpad can lock up with controller timed out
