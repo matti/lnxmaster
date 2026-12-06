@@ -22,6 +22,7 @@ const GNOME_SHELL_SCHEMA: &str = "org.gnome.shell";
 
 pub const EXTENSION_METADATA: &str = include_str!("../../gnome-extension/metadata.json");
 pub const EXTENSION_JS: &str = include_str!("../../gnome-extension/extension.js");
+pub const EXTENSION_IMPL_JS: &str = include_str!("../../gnome-extension/impl.js");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartupApp {
@@ -192,7 +193,8 @@ impl Startup {
         let meta_ok =
             fs::read_to_string(dir.join("metadata.json")).is_ok_and(|s| s == EXTENSION_METADATA);
         let js_ok = fs::read_to_string(dir.join("extension.js")).is_ok_and(|s| s == EXTENSION_JS);
-        meta_ok && js_ok
+        let impl_ok = fs::read_to_string(dir.join("impl.js")).is_ok_and(|s| s == EXTENSION_IMPL_JS);
+        meta_ok && js_ok && impl_ok
     }
 
     fn read_extension_enabled(&self) -> Result<bool> {
@@ -224,6 +226,7 @@ impl Startup {
                 .map_err(|err| Error(format!("failed to create {}: {err}", ext_dir.display())))?;
             write_file(&ext_dir.join("metadata.json"), EXTENSION_METADATA)?;
             write_file(&ext_dir.join("extension.js"), EXTENSION_JS)?;
+            write_file(&ext_dir.join("impl.js"), EXTENSION_IMPL_JS)?;
 
             let user_disabled_raw =
                 self.run_gsettings(&["get", GNOME_SHELL_SCHEMA, "disable-user-extensions"])?;

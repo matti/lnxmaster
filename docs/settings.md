@@ -34,7 +34,7 @@ GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and
 
 ## Startup apps (`startup`)
 
-Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and places each app's initial window onto its assigned workspace once during login (within a 90-second login window) using an embedded GNOME Shell extension (`lnxmaster@matti.github.io` in `~/.local/share/gnome-shell/extensions/`). After initial login placement, new windows open normally on the active workspace. Missing apps are skipped automatically; the extension is skipped if GNOME Shell is not installed.
+Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and places each app's initial window onto its assigned workspace once during login (within a 90-second login window) using an embedded GNOME Shell extension (`lnxmaster@matti.github.io` in `~/.local/share/gnome-shell/extensions/`). For apps moved to inactive workspaces, the extension keeps a temporary imperceptible 1x1 `Clutter.Clone` for up to 15 seconds (removed early if you visit that workspace) so Mutter keeps them unsuspended long enough to render their startup UI into Overview thumbnails without ongoing battery impact. After initial login placement, new windows open normally on the active workspace. Missing apps are skipped automatically; the extension is skipped if GNOME Shell is not installed.
 
 | Key | Type | Value | What and why |
 |---|---|---|---|

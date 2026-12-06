@@ -3,7 +3,9 @@
 
 use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::gvariant;
-use lnxmaster::prefs::startup::{EXTENSION_JS, EXTENSION_METADATA, EXTENSION_UUID};
+use lnxmaster::prefs::startup::{
+    EXTENSION_IMPL_JS, EXTENSION_JS, EXTENSION_METADATA, EXTENSION_UUID,
+};
 use lnxmaster::prefs::{GSettings, Prefs, Startup};
 use lnxmaster::settings::{Effect, Match, SETTINGS, STARTUP_SCHEMA, Setting};
 use lnxmaster::value::Value;
@@ -177,6 +179,10 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
         fs::read_to_string(ext_dir.join("extension.js")).unwrap(),
         EXTENSION_JS
     );
+    assert_eq!(
+        fs::read_to_string(ext_dir.join("impl.js")).unwrap(),
+        EXTENSION_IMPL_JS
+    );
 
     // Verify GSettings preserved existing enabled extension and cleared disabled-extensions.
     let enabled_out = Command::new("gsettings")
@@ -208,8 +214,8 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
         second.entries
     );
 
-    // Modifying extension.js is detected and repaired.
-    fs::write(ext_dir.join("extension.js"), "// stale\n").expect("corrupt extension.js");
+    // Modifying impl.js is detected and repaired.
+    fs::write(ext_dir.join("impl.js"), "// stale\n").expect("corrupt impl.js");
     let repair = apply(&mut prefs, &table, Mode::Apply);
     assert_eq!(
         repair
@@ -221,8 +227,8 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
         Status::Changed
     );
     assert_eq!(
-        fs::read_to_string(ext_dir.join("extension.js")).unwrap(),
-        EXTENSION_JS
+        fs::read_to_string(ext_dir.join("impl.js")).unwrap(),
+        EXTENSION_IMPL_JS
     );
 }
 
