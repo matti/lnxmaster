@@ -104,6 +104,11 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
         "io.github.tobagin.karere",
     );
     seed_flatpak_desktop(&apps, "com.slack.Slack.desktop", "Slack", "com.slack.Slack");
+    fs::write(
+        apps.join("software.finerthings.Shotteri.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Shotteri\nExec=/usr/local/bin/shotteri %F\n",
+    )
+    .expect("write shotteri desktop file");
 
     // Seed Telegram's unmanaged XDG portal autostart entry with -autostart; lnxmaster should upgrade it.
     fs::create_dir_all(&autostart).expect("create autostart dir");
@@ -161,9 +166,18 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
         Some(Value::Uint(4))
     );
     assert_eq!(
+        prefs.read(STARTUP_SCHEMA, "shotteri").unwrap(),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
         prefs.read(STARTUP_SCHEMA, "workspace-extension").unwrap(),
         Some(Value::Bool(true))
     );
+
+    let shotteri_file =
+        fs::read_to_string(autostart.join("software.finerthings.Shotteri.desktop")).unwrap();
+    assert!(shotteri_file.contains("Exec=/usr/local/bin/shotteri --hidden\n"));
+    assert!(!shotteri_file.contains("X-Lnxmaster-Workspace="));
 
     let telegram_file = fs::read_to_string(autostart.join("org.telegram.desktop.desktop")).unwrap();
     assert!(telegram_file.contains("Exec=flatpak run org.telegram.desktop\n"));

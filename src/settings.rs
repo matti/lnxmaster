@@ -345,6 +345,7 @@ pub const SETTINGS: &[Setting] = &[
     startup("telegram", Uint(2), Relogin, "Autostart Telegram on workspace 2 at login"),
     startup("whatsapp", Uint(3), Relogin, "Autostart WhatsApp (Karere) on workspace 3 at login"),
     startup("slack", Uint(4), Relogin, "Autostart Slack on workspace 4 at login"),
+    startup("shotteri", Bool(true), Relogin, "Autostart Shotteri hidden in the background for instant capture"),
     startup("workspace-extension", Bool(true), Relogin, "Install and enable GNOME Shell login workspace placement extension"),
 
     // Kernel limits and recovery:
@@ -398,6 +399,11 @@ pub const SETTINGS: &[Setting] = &[
     fedora_codec("gstreamer", Bool(true), RelaunchApps, "Install GStreamer full codec plugins (bad-freeworld, ugly, libav)"),
     fedora_codec("vaapi-intel", Bool(true), RelaunchApps, "Install Intel VA-API full hardware video driver (intel-media-driver)"),
     fedora_codec("vaapi-amd", Bool(true), RelaunchApps, "Install AMD VA-API full hardware video driver (mesa-va-drivers-freeworld)"),
+    fedora_codec("gamescope-steam", Bool(true), Immediate, "Install Valve gamescope microcompositor and Steam client for VT10 Game Mode"),
+
+    // VT10 Steam Deck Game Mode: runs after gamescope-steam so a single lnxmaster run installs
+    // the packages and immediately enables on-demand gamescope on tty10.
+    systemd("vt10-gamescope", Bool(true), Immediate, "Dedicate vt10 to on-demand Steam Deck Game Mode (gamescope + steam -gamepadui)"),
 ];
 
 #[cfg(test)]
@@ -538,6 +544,10 @@ mod tests {
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "gstreamer"));
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-intel"));
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-amd"));
+        assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "gamescope-steam"));
+        assert!(
+            pos(FEDORA_CODECS_SCHEMA, "gamescope-steam") < pos(SYSTEMD_SCHEMA, "vt10-gamescope")
+        );
     }
 
     #[test]
@@ -560,6 +570,7 @@ mod tests {
         assert_eq!(find(STARTUP_SCHEMA, "telegram").value, Uint(2));
         assert_eq!(find(STARTUP_SCHEMA, "whatsapp").value, Uint(3));
         assert_eq!(find(STARTUP_SCHEMA, "slack").value, Uint(4));
+        assert_eq!(find(STARTUP_SCHEMA, "shotteri").value, Bool(true));
         assert_eq!(
             find(STARTUP_SCHEMA, "workspace-extension").value,
             Bool(true)

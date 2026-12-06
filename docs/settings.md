@@ -42,6 +42,7 @@ Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and
 | `telegram` | `u` (uint64) | `2` | Autostart Telegram (`org.telegram.desktop`) and place it on workspace 2 at login. |
 | `whatsapp` | `u` (uint64) | `3` | Autostart WhatsApp via Karere (`io.github.tobagin.karere`) and place it on workspace 3 at login. |
 | `slack` | `u` (uint64) | `4` | Autostart Slack (`com.slack.Slack`) and place it on workspace 4 at login. |
+| `shotteri` | `b` (bool) | `true` | Autostart Shotteri (`software.finerthings.Shotteri`) hidden in the background (`--hidden`) so capture shortcuts trigger instantaneously without cold GTK startup. |
 | `workspace-extension` | `b` (bool) | `true` | Install and enable `lnxmaster@matti.github.io` in GNOME Shell so autostart entries with `X-Lnxmaster-Workspace` are placed onto their workspaces at login (takes effect on next login on Wayland). |
 
 ## Kernel (`sysctl`)
@@ -72,6 +73,7 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `modemmanager-fast-stop` | `b` (bool) | `true` | Cap `ModemManager.service` `TimeoutStopSec=10s` and set `TimeoutStopFailureMode=terminate` so WWAN sleep-preparation timeouts during reboot do not burn 45 seconds and dump a core file. |
 | `vt9-raw-getty` | `b` (bool) | `true` | Mask `kmsconvt@tty9.service` and enable `getty@tty9.service` so `vt9` (the rightmost VT) is guaranteed to remain a pure kernel text TTY rescue shell with zero `kmscon`, DRM, or Wayland dependencies. |
 | `vt3-bareland` | `b` (bool) | `true` | When `~/.local/bin/bareland` is installed, install it to `/usr/local/bin/bareland` (with system `bin_t` SELinux context), enable `/etc/systemd/system/bareland-vt3.service`, and mask `kmsconvt@tty3.service` so `vt3` runs the minimalist `bareland` Wayland HMI compositor. Skipped automatically when `bareland` is not installed. |
+| `vt10-gamescope` | `b` (bool) | `true` | When `gamescope` and `steam` are installed, install `/usr/local/bin/gamescope-vt10`, `/usr/local/bin/steamos-session-select`, and `/etc/systemd/system/gamescope-vt10.service`, and mask `kmsconvt@tty10.service`. Stays in 0% CPU standby until you switch to `vt10` (`Ctrl+Alt+F10`), then launches Steam Deck Game Mode (`gamescope --backend drm -e -f -- steam -gamepadui -steamos3 -steampal -steamdeck`) with 2x HiDPI integer scaling and returns to `vt2` GNOME when exiting via Switch to Desktop. |
 | `vt-placeholders` | `b` (bool) | `true` | Install `/etc/bareland-vt/vt4.issue` through `vt9.issue` and systemd drop-ins for `kmsconvt@tty4..tty8` and `getty@tty9` so each VT clearly displays its assigned role and navigation map before login. |
 
 ## Virtual console (`vconsole`)
@@ -127,6 +129,7 @@ Applied on mutable Fedora installations (`ID=fedora` in `/etc/os-release`, not `
 | `gstreamer` | `b` (bool) | `true` | Install `gstreamer1-plugins-bad-freeworld`, `gstreamer1-plugins-ugly`, and `gstreamer1-plugin-libav` so GStreamer apps play common video formats without missing-plugin errors. |
 | `vaapi-intel` | `b` (bool) | `true` | When an Intel display controller (`0x8086`) is present in `/sys/bus/pci/devices`, swap `libva-intel-media-driver` for RPM Fusion Nonfree's `intel-media-driver` to enable hardware-accelerated H.264/H.265 VA-API decoding. |
 | `vaapi-amd` | `b` (bool) | `true` | When an AMD display controller (`0x1002`) is present in `/sys/bus/pci/devices`, swap `mesa-va-drivers` for `mesa-va-drivers-freeworld` to enable hardware-accelerated H.264/H.265 VA-API decoding. |
+| `gamescope-steam` | `b` (bool) | `true` | Install Valve's `gamescope` Wayland microcompositor (Fedora) and `steam` client (RPM Fusion Nonfree) for on-demand Steam Deck Game Mode on `vt10`. |
 
 ## Verification on Fedora Linux 45 (Workstation Edition, GNOME Wayland), 2026-12
 

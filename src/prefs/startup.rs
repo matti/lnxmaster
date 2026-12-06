@@ -31,6 +31,16 @@ pub struct StartupApp {
     pub app_id: &'static str,
     pub desktop_id: &'static str,
     pub wm_classes: &'static [&'static str],
+    /// Extra command-line arguments appended to the resolved `Exec` (e.g. `"--hidden"`).
+    /// Non-empty `extra_args` with empty `wm_classes` denotes a windowless background autostart
+    /// app configured with `Value::Bool(true)` instead of a workspace number.
+    pub extra_args: &'static str,
+}
+
+impl StartupApp {
+    pub const fn is_background(&self) -> bool {
+        self.wm_classes.is_empty()
+    }
 }
 
 pub const STARTUP_APPS: &[StartupApp] = &[
@@ -40,6 +50,7 @@ pub const STARTUP_APPS: &[StartupApp] = &[
         app_id: "dev.kukka.Kukka",
         desktop_id: "dev.kukka.Kukka.desktop",
         wm_classes: &["dev.kukka.Kukka", "kukka"],
+        extra_args: "",
     },
     StartupApp {
         key: "telegram",
@@ -47,6 +58,7 @@ pub const STARTUP_APPS: &[StartupApp] = &[
         app_id: "org.telegram.desktop",
         desktop_id: "org.telegram.desktop.desktop",
         wm_classes: &["org.telegram.desktop", "TelegramDesktop"],
+        extra_args: "",
     },
     StartupApp {
         key: "whatsapp",
@@ -54,6 +66,7 @@ pub const STARTUP_APPS: &[StartupApp] = &[
         app_id: "io.github.tobagin.karere",
         desktop_id: "io.github.tobagin.karere.desktop",
         wm_classes: &["io.github.tobagin.karere", "karere"],
+        extra_args: "",
     },
     StartupApp {
         key: "slack",
@@ -61,6 +74,15 @@ pub const STARTUP_APPS: &[StartupApp] = &[
         app_id: "com.slack.Slack",
         desktop_id: "com.slack.Slack.desktop",
         wm_classes: &["com.slack.Slack", "Slack"],
+        extra_args: "",
+    },
+    StartupApp {
+        key: "shotteri",
+        name: "Shotteri",
+        app_id: "software.finerthings.Shotteri",
+        desktop_id: "software.finerthings.Shotteri.desktop",
+        wm_classes: &[],
+        extra_args: "--hidden",
     },
 ];
 
@@ -149,7 +171,12 @@ impl Startup {
             .ok_or_else(|| Error(format!("{} is not installed", app.app_id)))?;
         let contents = fs::read_to_string(&desktop_path)
             .map_err(|err| Error(format!("failed to read {}: {err}", desktop_path.display())))?;
-        Ok(resolve_exec_from_desktop(&contents, app.app_id))
+        let base = resolve_exec_from_desktop(&contents, app.app_id);
+        if app.extra_args.is_empty() {
+            Ok(base)
+        } else {
+            Ok(format!("{base} {}", app.extra_args))
+        }
     }
 
     fn run_gsettings(&self, args: &[&str]) -> Result<String> {
@@ -320,12 +347,26 @@ impl Prefs for Startup {
         let path = self.autostart_dir.join(app.desktop_id);
         let contents = match fs::read_to_string(&path) {
             Ok(s) => s,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Ok(if app.is_background() {
+                    Some(Value::Bool(false))
+                } else {
+                    None
+                });
+            }
             Err(err) => {
                 return Err(Error(format!("failed to read {}: {err}", path.display())));
             }
         };
-        Ok(parse_autostart_workspace(&contents, &expected_exec, app).map(Value::Uint))
+        if app.is_background() {
+            Ok(Some(Value::Bool(parse_background_autostart(
+                &contents,
+                &expected_exec,
+                app,
+            ))))
+        } else {
+            Ok(parse_autostart_workspace(&contents, &expected_exec, app).map(Value::Uint))
+        }
     }
 
     fn write(&mut self, schema: &str, key: &str, value: &Value) -> Result<()> {
@@ -342,24 +383,47 @@ impl Prefs for Startup {
         } else {
             let app = find_startup_app(key)
                 .ok_or_else(|| Error(format!("unknown startup setting: {key}")))?;
-            let Value::Uint(workspace) = *value else {
-                return Err(Error(format!(
-                    "startup setting {key} requires an unsigned integer workspace number"
-                )));
-            };
-            if workspace == 0 {
-                return Err(Error("workspace number must be at least 1".into()));
-            }
-            let exec = self.resolve_app_exec(app)?;
-            fs::create_dir_all(&self.autostart_dir).map_err(|err| {
-                Error(format!(
-                    "failed to create {}: {err}",
-                    self.autostart_dir.display()
-                ))
-            })?;
             let path = self.autostart_dir.join(app.desktop_id);
-            let contents = render_autostart_desktop(app, &exec, workspace);
-            write_file(&path, &contents)?;
+            if app.is_background() {
+                let Value::Bool(desired) = *value else {
+                    return Err(Error(format!(
+                        "startup setting {key} requires a boolean value"
+                    )));
+                };
+                if desired {
+                    let exec = self.resolve_app_exec(app)?;
+                    fs::create_dir_all(&self.autostart_dir).map_err(|err| {
+                        Error(format!(
+                            "failed to create {}: {err}",
+                            self.autostart_dir.display()
+                        ))
+                    })?;
+                    let contents = render_background_autostart_desktop(app, &exec);
+                    write_file(&path, &contents)?;
+                } else if path.exists() {
+                    fs::remove_file(&path).map_err(|err| {
+                        Error(format!("failed to remove {}: {err}", path.display()))
+                    })?;
+                }
+            } else {
+                let Value::Uint(workspace) = *value else {
+                    return Err(Error(format!(
+                        "startup setting {key} requires an unsigned integer workspace number"
+                    )));
+                };
+                if workspace == 0 {
+                    return Err(Error("workspace number must be at least 1".into()));
+                }
+                let exec = self.resolve_app_exec(app)?;
+                fs::create_dir_all(&self.autostart_dir).map_err(|err| {
+                    Error(format!(
+                        "failed to create {}: {err}",
+                        self.autostart_dir.display()
+                    ))
+                })?;
+                let contents = render_autostart_desktop(app, &exec, workspace);
+                write_file(&path, &contents)?;
+            }
         }
 
         match self.read(schema, key)? {
@@ -448,6 +512,60 @@ pub fn render_autostart_desktop(app: &StartupApp, exec: &str, workspace: u64) ->
         name = app.name,
         app_id = app.app_id,
     )
+}
+
+/// Renders an XDG autostart `.desktop` file for a windowless background app managed by lnxmaster.
+pub fn render_background_autostart_desktop(app: &StartupApp, exec: &str) -> String {
+    format!(
+        "# Managed by lnxmaster\n\
+         [Desktop Entry]\n\
+         Type=Application\n\
+         Name={name}\n\
+         Exec={exec}\n\
+         Icon={app_id}\n\
+         Terminal=false\n\
+         X-GNOME-Autostart-enabled=true\n\
+         X-Lnxmaster-AppId={app_id}\n",
+        name = app.name,
+        app_id = app.app_id,
+    )
+}
+
+/// Returns true if an autostart `.desktop` file is enabled and matches a managed background app.
+pub fn parse_background_autostart(contents: &str, expected_exec: &str, app: &StartupApp) -> bool {
+    let mut in_entry = false;
+    let mut hidden = false;
+    let mut gnome_enabled = true;
+    let mut exec: Option<&str> = None;
+    let mut app_id: Option<&str> = None;
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let val = v.trim();
+            match k.trim() {
+                "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
+                "X-GNOME-Autostart-enabled" => {
+                    gnome_enabled = !val.eq_ignore_ascii_case("false");
+                }
+                "Exec" => exec = Some(val),
+                "X-Lnxmaster-AppId" => app_id = Some(val),
+                _ => {}
+            }
+        }
+    }
+
+    !hidden && gnome_enabled && exec == Some(expected_exec) && app_id == Some(app.app_id)
 }
 
 /// Reads the workspace number from an autostart `.desktop` file if it is enabled and matches
@@ -563,6 +681,22 @@ mod tests {
 
         let hidden = format!("{rendered}Hidden=true\n");
         assert_eq!(parse_autostart_workspace(&hidden, exec, app), None);
+
+        let bg = find_startup_app("shotteri").unwrap();
+        assert!(bg.is_background());
+        let bg_exec = "/home/user/.local/bin/shotteri --hidden";
+        let bg_rendered = render_background_autostart_desktop(bg, bg_exec);
+        assert!(parse_background_autostart(&bg_rendered, bg_exec, bg));
+        assert!(!parse_background_autostart(
+            &bg_rendered,
+            "/home/user/.local/bin/shotteri",
+            bg
+        ));
+        assert!(!parse_background_autostart(
+            &format!("{bg_rendered}Hidden=true\n"),
+            bg_exec,
+            bg
+        ));
     }
 
     #[test]
