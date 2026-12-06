@@ -47,6 +47,7 @@ impl Setting {
 }
 
 pub const SYSCTL_SCHEMA: &str = "sysctl";
+pub const MODPROBE_SCHEMA: &str = "modprobe";
 pub const SYSTEMD_SCHEMA: &str = "systemd";
 pub const VCONSOLE_SCHEMA: &str = "vconsole";
 pub const GROUPS_SCHEMA: &str = "groups";
@@ -137,6 +138,22 @@ const fn sysctl_min(
         key,
         value,
         matching: Match::AtLeast,
+        effect,
+        description,
+    }
+}
+
+const fn modprobe(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: MODPROBE_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
         effect,
         description,
     }
@@ -336,6 +353,12 @@ pub const SETTINGS: &[Setting] = &[
     sysctl_min("fs.inotify.max_user_instances", Uint(1024), Immediate, "Inotify instances per user: at least 1024 (Linux default 128)"),
     sysctl("kernel.sysrq", Uint(244), Immediate, "SysRq bitmask: 244 (enable emergency REISUB recovery)"),
 
+    // Kernel module parameters (persisted to /etc/modprobe.d/99-lnxmaster.conf and applied live):
+    // - macOS KVM guests read unimplemented x86 MSRs during boot; ignoring them prevents guest panics
+    //   and silencing ignored MSR logs prevents dmesg spam.
+    modprobe("kvm.ignore_msrs", Bool(true), Immediate, "KVM ignore_msrs: enabled (required for macOS KVM guests)"),
+    modprobe("kvm.report_ignored_msrs", Bool(false), Immediate, "KVM report_ignored_msrs: disabled (avoid dmesg spam from ignored guest MSRs)"),
+
     // Systemd shutdown and reboot reliability:
     // - Cap stop wait to 15s and arm hardware reboot watchdog at 30s (default 10min) so a wedged
     //   kernel driver cannot hang reboot indefinitely.
@@ -346,6 +369,7 @@ pub const SETTINGS: &[Setting] = &[
     systemd("modemmanager-fast-stop", Bool(true), Immediate, "Cap ModemManager stop timeout to 10s without abort coredump"),
     systemd("vt9-raw-getty", Bool(true), Immediate, "Dedicate vt9 (last VT) to raw agetty text rescue shell (no kmscon or graphics)"),
     systemd("vt3-bareland", Bool(true), Immediate, "Dedicate vt3 to bareland HMI compositor (mask kmsconvt@tty3)"),
+    systemd("vt-placeholders", Bool(true), Immediate, "Show VT role placeholder banners on vt4..vt9 login consoles"),
 
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
     // (rescue shell, SAK fallback, shutdown screen) is legible on high-DPI displays.
@@ -450,6 +474,20 @@ mod tests {
             .expect("sysrq setting present");
         assert_eq!(sysrq.value, Uint(244));
         assert_eq!(sysrq.matching, Match::Exact);
+
+        let kvm_ignore = SETTINGS
+            .iter()
+            .find(|s| s.schema == MODPROBE_SCHEMA && s.key == "kvm.ignore_msrs")
+            .expect("kvm.ignore_msrs setting present");
+        assert_eq!(kvm_ignore.value, Bool(true));
+        assert_eq!(kvm_ignore.effect, Immediate);
+
+        let kvm_report = SETTINGS
+            .iter()
+            .find(|s| s.schema == MODPROBE_SCHEMA && s.key == "kvm.report_ignored_msrs")
+            .expect("kvm.report_ignored_msrs setting present");
+        assert_eq!(kvm_report.value, Bool(false));
+        assert_eq!(kvm_report.effect, Immediate);
     }
 
     #[test]

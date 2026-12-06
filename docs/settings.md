@@ -51,6 +51,15 @@ Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and
 | `fs.inotify.max_user_instances` | `u` (uint64) | `>= 1024` | Maximum inotify instances per user (Linux kernel default `128`). Modern desktops running terminals, IDEs, file watchers and agents easily exceed 128 instances and fail with `Too many open files (os error 24)`. Higher values already configured on the system are left untouched. Persisted in `/etc/sysctl.d/99-lnxmaster.conf` and applied live to `/proc/sys/fs/inotify/max_user_instances`. |
 | `kernel.sysrq` | `u` (uint64) | `244` | SysRq bitmask enabling emergency `REISUB` recovery (`sync`, `remount-ro`, `reboot`/`poweroff`, and `kill` signals; Fedora default is `16`, sync only) in case a kernel driver deadlocks. |
 
+## Kernel module parameters (`modprobe`)
+
+Persisted in `/etc/modprobe.d/99-lnxmaster.conf` and applied live to `/sys/module/<module>/parameters/<param>`. Skipped automatically when the kernel module parameter is not present.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `kvm.ignore_msrs` | `b` (bool) | `true` | Ignore reads/writes to unimplemented x86 MSRs in KVM guests (Linux default `false`). Required for macOS KVM guests so boot does not panic on Apple-specific MSR probes. |
+| `kvm.report_ignored_msrs` | `b` (bool) | `false` | Silence kernel log warnings for ignored guest MSR accesses so `dmesg` is not flooded when running macOS KVM guests. |
+
 ## Systemd (`systemd`)
 
 Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and `/etc/systemd/system/ModemManager.service.d/99-lnxmaster.conf`, reloaded via `systemctl daemon-reload`, and verified live via `systemctl show`. Skipped automatically when `systemd` (or `ModemManager.service`) is not installed.
@@ -62,7 +71,8 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `kexec-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog for 30 seconds during `kexec` transitions as well. |
 | `modemmanager-fast-stop` | `b` (bool) | `true` | Cap `ModemManager.service` `TimeoutStopSec=10s` and set `TimeoutStopFailureMode=terminate` so WWAN sleep-preparation timeouts during reboot do not burn 45 seconds and dump a core file. |
 | `vt9-raw-getty` | `b` (bool) | `true` | Mask `kmsconvt@tty9.service` and enable `getty@tty9.service` so `vt9` (the rightmost VT) is guaranteed to remain a pure kernel text TTY rescue shell with zero `kmscon`, DRM, or Wayland dependencies. |
-| `vt3-bareland` | `b` (bool) | `true` | When `~/.local/bin/bareland` is installed, install and enable `/etc/systemd/system/bareland-vt3.service` and mask `kmsconvt@tty3.service` so `vt3` runs the minimalist `bareland` Wayland HMI compositor. Skipped automatically when `bareland` is not installed. |
+| `vt3-bareland` | `b` (bool) | `true` | When `~/.local/bin/bareland` is installed, install it to `/usr/local/bin/bareland` (with system `bin_t` SELinux context), enable `/etc/systemd/system/bareland-vt3.service`, and mask `kmsconvt@tty3.service` so `vt3` runs the minimalist `bareland` Wayland HMI compositor. Skipped automatically when `bareland` is not installed. |
+| `vt-placeholders` | `b` (bool) | `true` | Install `/etc/bareland-vt/vt4.issue` through `vt9.issue` and systemd drop-ins for `kmsconvt@tty4..tty8` and `getty@tty9` so each VT clearly displays its assigned role and navigation map before login. |
 
 ## Virtual console (`vconsole`)
 

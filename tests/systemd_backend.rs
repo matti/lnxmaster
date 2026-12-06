@@ -283,6 +283,8 @@ case "$1" in
     [ "${{1:-}}" = "--now" ] && shift
     touch "$STATE/enabled-$1"
     ;;
+  restart|try-restart)
+    ;;
   daemon-reload)
     ;;
   *)
@@ -314,9 +316,17 @@ esac
             effect: Effect::Immediate,
             description: "Dedicate vt3 to bareland HMI",
         },
+        Setting {
+            schema: SYSTEMD_SCHEMA,
+            key: "vt-placeholders",
+            value: Value::Bool(true),
+            matching: Match::Exact,
+            effect: Effect::Immediate,
+            description: "Install VT4..VT9 placeholder banners",
+        },
     ];
 
-    // Without bareland binary, vt3-bareland is skipped while vt4-raw-getty applies.
+    // Without bareland binary, vt3-bareland is skipped while vt9-raw-getty and placeholders apply.
     let mut sd_no_bareland = Systemd::with_test_env(&etc_dir, &systemctl);
     let res = apply(&mut sd_no_bareland, vt_settings, Mode::DryRun);
     assert!(!res.has_failures(), "{:?}", res.entries);
@@ -325,8 +335,9 @@ esac
         res.entries[1].status,
         Status::Skipped("bareland not installed".into())
     );
+    assert_eq!(res.entries[2].status, Status::WouldChange);
 
-    // With bareland binary present, both vt4-raw-getty and vt3-bareland apply idempotently.
+    // With bareland binary present, all three VT settings apply idempotently.
     let mut sd = Systemd::with_test_env(&etc_dir, &systemctl).with_bareland_env(
         &bareland_bin,
         "mpa",
@@ -337,7 +348,23 @@ esac
     assert!(!first.has_failures(), "{:?}", first.entries);
     assert_eq!(first.entries[0].status, Status::Changed);
     assert_eq!(first.entries[1].status, Status::Changed);
+    assert_eq!(first.entries[2].status, Status::Changed);
     assert!(sd.bareland_vt3_unit_path().is_file());
+    assert!(sd.system_bareland_bin().is_file());
+    assert!(sd.vt_issue_path(4).is_file());
+    assert!(sd.vt_issue_path(9).is_file());
+    assert!(
+        fs::read_to_string(sd.vt_issue_path(4))
+            .unwrap()
+            .contains("[vt4 macOS]")
+    );
+    assert!(
+        fs::read_to_string(sd.vt_issue_path(9))
+            .unwrap()
+            .contains("[vt9 raw TTY]")
+    );
+    assert!(sd.vt_placeholder_dropin(4).is_file());
+    assert!(sd.vt_placeholder_dropin(9).is_file());
     assert_eq!(
         fs::read_link(etc_dir.join("system/kmsconvt@tty9.service")).unwrap(),
         Path::new("/dev/null")
@@ -351,4 +378,5 @@ esac
     assert!(!second.has_failures(), "{:?}", second.entries);
     assert_eq!(second.entries[0].status, Status::Unchanged);
     assert_eq!(second.entries[1].status, Status::Unchanged);
+    assert_eq!(second.entries[2].status, Status::Unchanged);
 }

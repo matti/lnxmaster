@@ -25,12 +25,55 @@ const KMSCON_TEMPLATE_UNIT: &str = "kmsconvt@.service";
 const KMSCON_TTY3_UNIT: &str = "kmsconvt@tty3.service";
 const KMSCON_TTY9_UNIT: &str = "kmsconvt@tty9.service";
 const BARELAND_VT3_UNIT: &str = "bareland-vt3.service";
+const DEFAULT_SYSTEM_BARELAND_BIN: &str = "/usr/local/bin/bareland";
+const DEFAULT_VT_ISSUE_DIR: &str = "/etc/bareland-vt";
+
+const VT_PLACEHOLDER_SLOTS: &[(u8, &str, &str, &str)] = &[
+    (
+        4,
+        "macOS",
+        "macOS KVM VM (placeholder)",
+        "Planned: ~/Projects/macvm fullscreen KVM session",
+    ),
+    (
+        5,
+        "Windows",
+        "Windows KVM/QEMU VM (placeholder)",
+        "Planned: fullscreen Windows KVM/QEMU session",
+    ),
+    (
+        6,
+        "telemetry",
+        "Engine Room / Telemetry",
+        "Log in and run: bareland vt telemetry",
+    ),
+    (
+        7,
+        "kiosk",
+        "Burner / Demo Kiosk",
+        "Log in and run: bareland --backend udev --kiosk",
+    ),
+    (
+        8,
+        "kmscon",
+        "kmscon HiDPI DRM Console",
+        "Humane text console (zero Wayland, zero GNOME)",
+    ),
+    (
+        9,
+        "raw TTY",
+        "RAW LINUX TEXT TTY RESCUE SHELL",
+        "Pure kernel fbcon + agetty (zero kmscon, zero DRM/Wayland)",
+    ),
+];
 
 #[derive(Debug)]
 pub struct Systemd {
     systemd_etc_dir: PathBuf,
     systemctl_bin: PathBuf,
     bareland_bin: PathBuf,
+    system_bareland_bin: PathBuf,
+    vt_issue_dir: PathBuf,
     user: String,
     home_dir: PathBuf,
     uid: u32,
@@ -55,6 +98,8 @@ impl Systemd {
             systemd_etc_dir: PathBuf::from(DEFAULT_SYSTEMD_ETC),
             systemctl_bin: PathBuf::from("systemctl"),
             bareland_bin,
+            system_bareland_bin: PathBuf::from(DEFAULT_SYSTEM_BARELAND_BIN),
+            vt_issue_dir: PathBuf::from(DEFAULT_VT_ISSUE_DIR),
             user,
             home_dir,
             uid,
@@ -71,6 +116,8 @@ impl Systemd {
         let etc = systemd_etc_dir.into();
         Self {
             bareland_bin: etc.join("no-bareland-bin"),
+            system_bareland_bin: etc.join("usr-local-bin/bareland"),
+            vt_issue_dir: etc.join("bareland-vt"),
             systemd_etc_dir: etc,
             systemctl_bin: systemctl_bin.into(),
             user: "testuser".into(),
@@ -110,6 +157,41 @@ impl Systemd {
         self.systemd_etc_dir.join("system").join(BARELAND_VT3_UNIT)
     }
 
+    pub fn system_bareland_bin(&self) -> &Path {
+        &self.system_bareland_bin
+    }
+
+    pub fn vt_issue_path(&self, vt: u8) -> PathBuf {
+        self.vt_issue_dir.join(format!("vt{vt}.issue"))
+    }
+
+    pub fn vt_placeholder_dropin(&self, vt: u8) -> PathBuf {
+        let unit_dir = if vt == 9 {
+            format!("getty@tty{vt}.service.d")
+        } else {
+            format!("kmsconvt@tty{vt}.service.d")
+        };
+        self.systemd_etc_dir
+            .join("system")
+            .join(unit_dir)
+            .join(DROPIN_NAME)
+    }
+
+    pub fn vt_placeholder_dropin_contents(&self, vt: u8) -> String {
+        let issue = self.vt_issue_path(vt);
+        if vt == 9 {
+            format!(
+                "{CONF_HEADER}\n[Service]\nExecStart=\nExecStart=-/usr/sbin/agetty --noreset --noclear --issue-file {} - ${{TERM}}\n",
+                issue.display()
+            )
+        } else {
+            format!(
+                "{CONF_HEADER}\n[Service]\nExecStart=\nExecStart=kmscon --vt=%I --no-switchvt --issue-path={}:/etc/issue\n",
+                issue.display()
+            )
+        }
+    }
+
     pub fn bareland_vt3_unit_contents(&self) -> String {
         format!(
             "{CONF_HEADER}\n\
@@ -147,7 +229,7 @@ WantedBy=multi-user.target\n",
             user = self.user,
             home = self.home_dir.display(),
             uid = self.uid,
-            bin = self.bareland_bin.display(),
+            bin = self.system_bareland_bin.display(),
         )
     }
 
@@ -257,10 +339,23 @@ WantedBy=multi-user.target\n",
         let unit_dir = unit_path
             .parent()
             .ok_or_else(|| Error(format!("invalid unit path: {}", unit_path.display())))?;
+        let bin_dir = self
+            .system_bareland_bin
+            .parent()
+            .ok_or_else(|| Error("invalid system bareland bin path".into()))?;
         let contents = self.bareland_vt3_unit_contents();
         let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
 
         if !self.allow_sudo {
+            fs::create_dir_all(bin_dir)
+                .map_err(|err| Error(format!("failed to create {}: {err}", bin_dir.display())))?;
+            fs::copy(&self.bareland_bin, &self.system_bareland_bin).map_err(|err| {
+                Error(format!(
+                    "failed to copy {} to {}: {err}",
+                    self.bareland_bin.display(),
+                    self.system_bareland_bin.display()
+                ))
+            })?;
             write_file_direct(unit_dir, &unit_path, &contents)
                 .map_err(|err| Error(format!("failed to write {}: {err}", unit_path.display())))?;
             if has_kmscon {
@@ -268,25 +363,110 @@ WantedBy=multi-user.target\n",
                 self.run_systemctl(&["mask", KMSCON_TTY3_UNIT])?;
             }
             self.daemon_reload()?;
-            return self.run_systemctl(&["enable", "--now", BARELAND_VT3_UNIT]);
+            self.run_systemctl(&["enable", BARELAND_VT3_UNIT])?;
+            return self.run_systemctl(&["restart", BARELAND_VT3_UNIT]);
         }
 
-        let script = if has_kmscon {
-            "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && (\"$4\" disable --now kmsconvt@tty3.service >/dev/null 2>&1 || true) && \"$4\" mask kmsconvt@tty3.service && \"$4\" daemon-reload && \"$4\" enable --now bareland-vt3.service"
+        // Install bareland into /usr/local/bin with clean bin_t SELinux context so systemd
+        // (init_t) can execute it without 203/EXEC denials.
+        let mask_clause = if has_kmscon {
+            "(\"$4\" disable --now kmsconvt@tty3.service >/dev/null 2>&1 || true) && \"$4\" mask kmsconvt@tty3.service && "
         } else {
-            "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" daemon-reload && \"$4\" enable --now bareland-vt3.service"
+            ""
         };
+        let script = format!(
+            "umask 022 && mkdir -p -- \"$1\" \"$5\" && install -m 0755 -- \"$6\" \"$7\" && (command -v restorecon >/dev/null 2>&1 && restorecon -F -- \"$7\" || true) && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && {mask_clause}\"$4\" daemon-reload && \"$4\" enable bareland-vt3.service && \"$4\" restart bareland-vt3.service"
+        );
         let status = Command::new("sudo")
-            .args(["--", "sh", "-c", script, "_"])
+            .args(["--", "sh", "-c", &script, "_"])
             .arg(unit_dir)
             .arg(&unit_path)
             .arg(&contents)
             .arg(&self.systemctl_bin)
+            .arg(bin_dir)
+            .arg(&self.bareland_bin)
+            .arg(&self.system_bareland_bin)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .status()
             .map_err(|err| Error(format!("failed to configure vt3 bareland via sudo: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
+
+    fn apply_vt_placeholders(&self) -> Result<()> {
+        let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
+        let mut files: Vec<(PathBuf, String)> = Vec::new();
+        for &(vt, _, _, _) in VT_PLACEHOLDER_SLOTS {
+            if vt < 9 && !has_kmscon {
+                continue;
+            }
+            files.push((self.vt_issue_path(vt), vt_placeholder_issue(vt)));
+            files.push((
+                self.vt_placeholder_dropin(vt),
+                self.vt_placeholder_dropin_contents(vt),
+            ));
+        }
+
+        if !self.allow_sudo {
+            for (path, content) in &files {
+                let dir = path
+                    .parent()
+                    .ok_or_else(|| Error(format!("invalid path: {}", path.display())))?;
+                write_file_direct(dir, path, content)
+                    .map_err(|err| Error(format!("failed to write {}: {err}", path.display())))?;
+            }
+            return self.daemon_reload();
+        }
+
+        let mut script = String::from("set -eu\numask 022\n");
+        let mut args: Vec<String> = Vec::new();
+        for (idx, (path, content)) in files.iter().enumerate() {
+            let dir = path
+                .parent()
+                .ok_or_else(|| Error(format!("invalid path: {}", path.display())))?;
+            let p_idx = idx * 3 + 1;
+            let d_idx = idx * 3 + 2;
+            let c_idx = idx * 3 + 3;
+            args.push(path.to_string_lossy().into_owned());
+            args.push(dir.to_string_lossy().into_owned());
+            args.push(content.clone());
+            script.push_str(&format!(
+                "mkdir -p -- \"${{{d_idx}}}\" && tmp=$(mktemp \"${{{p_idx}}}.XXXXXX\") && printf '%s' \"${{{c_idx}}}\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"${{{p_idx}}}\"\n"
+            ));
+        }
+        let sc_idx = files.len() * 3 + 1;
+        args.push(self.systemctl_bin.to_string_lossy().into_owned());
+        script.push_str(&format!("\"${{{sc_idx}}}\" daemon-reload\n"));
+        // Restart already-active placeholder consoles so updated banners appear immediately.
+        for &(vt, _, _, _) in VT_PLACEHOLDER_SLOTS {
+            let unit = if vt == 9 {
+                format!("getty@tty{vt}.service")
+            } else if has_kmscon {
+                format!("kmsconvt@tty{vt}.service")
+            } else {
+                continue;
+            };
+            script.push_str(&format!(
+                "\"${{{sc_idx}}}\" try-restart {unit} >/dev/null 2>&1 || true\n"
+            ));
+        }
+
+        let mut cmd = Command::new("sudo");
+        cmd.args(["--", "sh", "-c", &script, "_"]);
+        for arg in &args {
+            cmd.arg(arg);
+        }
+        let status = cmd
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| Error(format!("failed to install vt placeholders via sudo: {err}")))?;
         if status.success() {
             Ok(())
         } else {
@@ -455,6 +635,9 @@ impl Prefs for Systemd {
         if key == "vt3-bareland" && !self.bareland_bin.is_file() {
             return Some("bareland not installed".into());
         }
+        if key == "vt-placeholders" && !self.unit_installed(GETTY_TEMPLATE_UNIT) {
+            return Some("getty@.service not installed".into());
+        }
         None
     }
 
@@ -490,11 +673,32 @@ impl Prefs for Systemd {
                 let unit_path = self.bareland_vt3_unit_path();
                 let expected = self.bareland_vt3_unit_contents();
                 let file_matches = read_optional_file(&unit_path)? == expected;
+                let bin_synced = files_equal(&self.bareland_bin, &self.system_bareland_bin);
                 let enabled =
                     self.is_enabled_state(BARELAND_VT3_UNIT).as_deref() == Some("enabled");
                 let kmscon_clear = !self.unit_installed(KMSCON_TEMPLATE_UNIT)
                     || self.is_unit_masked(KMSCON_TTY3_UNIT);
-                Ok(Some(Value::Bool(file_matches && enabled && kmscon_clear)))
+                Ok(Some(Value::Bool(
+                    file_matches && bin_synced && enabled && kmscon_clear,
+                )))
+            }
+            "vt-placeholders" => {
+                let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
+                let mut all_ok = true;
+                for &(vt, _, _, _) in VT_PLACEHOLDER_SLOTS {
+                    if vt < 9 && !has_kmscon {
+                        continue;
+                    }
+                    let issue_ok =
+                        read_optional_file(&self.vt_issue_path(vt))? == vt_placeholder_issue(vt);
+                    let dropin_ok = read_optional_file(&self.vt_placeholder_dropin(vt))?
+                        == self.vt_placeholder_dropin_contents(vt);
+                    if !issue_ok || !dropin_ok {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                Ok(Some(Value::Bool(all_ok)))
             }
             other => Err(Error(format!("unsupported systemd key: {other}"))),
         }
@@ -535,6 +739,9 @@ impl Prefs for Systemd {
             ("vt3-bareland", Value::Bool(true)) => {
                 self.apply_vt3_bareland()?;
             }
+            ("vt-placeholders", Value::Bool(true)) => {
+                self.apply_vt_placeholders()?;
+            }
             (other, val) => {
                 return Err(Error(format!("unsupported systemd write {other} = {val}")));
             }
@@ -547,6 +754,64 @@ impl Prefs for Systemd {
             ))),
             None => Err(Error("write did not take effect (value missing)".into())),
         }
+    }
+}
+
+/// Render a clear VT placeholder login banner for `vt4`..`vt9`.
+pub fn vt_placeholder_issue(vt: u8) -> String {
+    let (_, _, title, detail) = VT_PLACEHOLDER_SLOTS
+        .iter()
+        .copied()
+        .find(|&(n, _, _, _)| n == vt)
+        .unwrap_or((vt, "tty", "Linux Console", ""));
+
+    let map_line1 = format!(
+        "  vt2 GNOME  |  vt3 bareland  |  {}  |  {}",
+        highlight_slot(vt, 4, "macOS"),
+        highlight_slot(vt, 5, "Windows"),
+    );
+    let map_line2 = format!(
+        "  {}  |  {}  |  {}  |  {}",
+        highlight_slot(vt, 6, "telemetry"),
+        highlight_slot(vt, 7, "kiosk"),
+        highlight_slot(vt, 8, "kmscon"),
+        highlight_slot(vt, 9, "raw TTY"),
+    );
+
+    format!(
+        "\n\
+======================================================================\n\
+  VT{vt}  |  {title}\n\
+  {detail}\n\
+----------------------------------------------------------------------\n\
+{map_line1}\n\
+{map_line2}\n\
+  Switch VTs: Ctrl+Left / Ctrl+Right  or  Ctrl+Alt+F1..F9\n\
+======================================================================\n\n"
+    )
+}
+
+fn highlight_slot(active_vt: u8, slot_vt: u8, label: &str) -> String {
+    if active_vt == slot_vt {
+        format!("[vt{slot_vt} {label}]")
+    } else {
+        format!("vt{slot_vt} {label}")
+    }
+}
+
+fn files_equal(a: &Path, b: &Path) -> bool {
+    let Ok(ma) = fs::metadata(a) else {
+        return false;
+    };
+    let Ok(mb) = fs::metadata(b) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    match (fs::read(a), fs::read(b)) {
+        (Ok(ba), Ok(bb)) => ba == bb,
+        _ => false,
     }
 }
 
