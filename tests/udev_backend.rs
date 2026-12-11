@@ -206,7 +206,7 @@ fn udev_goodix_fprint_dry_run_apply_idempotency_and_skip() {
     assert_eq!(fs::read_to_string(&control_path).unwrap().trim(), "on");
     let logged = fs::read_to_string(&log).unwrap();
     assert!(logged.contains("control --reload-rules\n"));
-    assert!(logged.contains("trigger --action=change --subsystem-match=usb --attr-match=idVendor=27c6 --attr-match=idProduct=659c\n"));
+    assert!(logged.contains("trigger --settle --action=change --subsystem-match=usb --attr-match=idVendor=27c6 --attr-match=idProduct=659c\n"));
 
     let second = apply(&mut udev, setting, Mode::Apply);
     assert!(!second.has_failures());

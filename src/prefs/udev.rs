@@ -143,6 +143,7 @@ impl Udev {
     fn trigger_usb_change(&self, vendor: &str, product: &str) -> Result<()> {
         let args = [
             "trigger".to_string(),
+            "--settle".to_string(),
             "--action=change".to_string(),
             "--subsystem-match=usb".to_string(),
             format!("--attr-match=idVendor={vendor}"),
@@ -236,7 +237,7 @@ impl Udev {
                     "--",
                     "sh",
                     "-c",
-                    "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" control --reload-rules && \"$4\" trigger --action=change --subsystem-match=usb --attr-match=\"idVendor=$5\" --attr-match=\"idProduct=$6\"",
+                    "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" control --reload-rules && \"$4\" trigger --settle --action=change --subsystem-match=usb --attr-match=\"idVendor=$5\" --attr-match=\"idProduct=$6\"",
                     "_",
                 ])
                 .arg(dir)
