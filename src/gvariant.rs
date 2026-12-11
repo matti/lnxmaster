@@ -44,6 +44,12 @@ pub fn parse(raw: &str) -> Value {
         return Value::Float(x);
     }
 
+    if (s.starts_with("@as") || s.starts_with('['))
+        && let Ok(items) = parse_str_array(s)
+    {
+        return Value::StrArray(Cow::Owned(items.into_iter().map(Cow::Owned).collect()));
+    }
+
     Value::Unsupported(s.to_owned())
 }
 
@@ -90,6 +96,7 @@ pub fn format(value: &Value) -> Result<String> {
         Value::Float(x) if x.is_finite() => Ok(format!("{x:?}")),
         Value::Float(x) => Err(Error(format!("invalid float: {x}"))),
         Value::Str(s) => Ok(format_quoted_string(s)),
+        Value::StrArray(items) => Ok(format_str_array(items)),
         Value::Unsupported(raw) => Err(Error(format!("value type cannot be written: {raw}"))),
     }
 }
@@ -233,8 +240,29 @@ mod tests {
             parse("[('xkb', 'fi')]"),
             Value::Unsupported("[('xkb', 'fi')]".into())
         );
-        assert_eq!(parse("@as []"), Value::Unsupported("@as []".into()));
         assert_eq!(parse("'a', 'b'"), Value::Unsupported("'a', 'b'".into()));
+    }
+
+    #[test]
+    fn parses_and_formats_str_array_values() {
+        assert_eq!(parse("@as []\n"), Value::StrArray(Cow::Borrowed(&[])));
+        assert_eq!(parse("[]"), Value::StrArray(Cow::Borrowed(&[])));
+        const EXPECTED: &[Cow<'static, str>] = &[
+            Cow::Borrowed("XF86AudioRaiseVolume"),
+            Cow::Borrowed("<Alt>XF86AudioRaiseVolume"),
+        ];
+        assert_eq!(
+            parse("['XF86AudioRaiseVolume', '<Alt>XF86AudioRaiseVolume']"),
+            Value::StrArray(Cow::Borrowed(EXPECTED))
+        );
+        assert_eq!(
+            format(&Value::StrArray(Cow::Borrowed(&[]))).unwrap(),
+            "@as []"
+        );
+        assert_eq!(
+            format(&Value::StrArray(Cow::Borrowed(EXPECTED))).unwrap(),
+            "['XF86AudioRaiseVolume', '<Alt>XF86AudioRaiseVolume']"
+        );
     }
 
     #[test]

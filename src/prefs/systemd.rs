@@ -24,6 +24,8 @@ const MODEMMANAGER_TIMEOUT: &str = "10s";
 const MODEMMANAGER_FAILURE_MODE: &str = "terminate";
 const IRQBALANCE_UNIT: &str = "irqbalance.service";
 const IRQBALANCE_BIN: &str = "/usr/sbin/irqbalance";
+const FPRINTD_UNIT: &str = "fprintd.service";
+const FPRINTD_BIN: &str = "/usr/libexec/fprintd";
 const IRQBALANCE_BANNED_MODULES: &[&str] = &[
     "intel-lpss",
     "i2c_designware",
@@ -276,6 +278,17 @@ impl Systemd {
         format!(
             "{CONF_HEADER}\n[Service]\nExecStart=\nExecStart={IRQBALANCE_BIN} $IRQBALANCE_ARGS{ban_args}\n"
         )
+    }
+
+    pub fn fprintd_dropin(&self) -> PathBuf {
+        self.systemd_etc_dir
+            .join("system")
+            .join("fprintd.service.d")
+            .join(DROPIN_NAME)
+    }
+
+    pub fn fprintd_dropin_contents(&self) -> String {
+        format!("{CONF_HEADER}\n[Service]\nExecStart=\nExecStart={FPRINTD_BIN} --no-timeout\n")
     }
 
     pub fn bareland_vt3_unit_path(&self) -> PathBuf {
@@ -969,10 +982,11 @@ tmp_u=$(mktemp \"$2.XXXXXX\"); printf '%s' \"$3\" > \"$tmp_u\"; chmod 0644 \"$tm
         }
     }
 
-    fn write_dropin_reload_and_try_restart(
+    fn write_dropin_reload_and_action(
         &self,
         path: &Path,
         contents: &str,
+        action: &str,
         unit: &str,
     ) -> Result<()> {
         let dir = path
@@ -982,10 +996,10 @@ tmp_u=$(mktemp \"$2.XXXXXX\"); printf '%s' \"$3\" > \"$tmp_u\"; chmod 0644 \"$tm
         match write_file_direct(dir, path, contents) {
             Ok(()) => {
                 self.daemon_reload()?;
-                self.run_systemctl(&["try-restart", unit])
+                self.run_systemctl(&[action, unit])
             }
             Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
-                self.write_reload_and_try_restart_with_sudo(dir, path, contents, unit)
+                self.write_reload_and_action_with_sudo(dir, path, contents, action, unit)
             }
             Err(err) => Err(Error(format!("failed to write {}: {err}", path.display()))),
         }
@@ -1109,11 +1123,12 @@ tmp_u=$(mktemp \"$2.XXXXXX\"); printf '%s' \"$3\" > \"$tmp_u\"; chmod 0644 \"$tm
         }
     }
 
-    fn write_reload_and_try_restart_with_sudo(
+    fn write_reload_and_action_with_sudo(
         &self,
         dir: &Path,
         path: &Path,
         contents: &str,
+        action: &str,
         unit: &str,
     ) -> Result<()> {
         let status = Command::new("sudo")
@@ -1121,13 +1136,14 @@ tmp_u=$(mktemp \"$2.XXXXXX\"); printf '%s' \"$3\" > \"$tmp_u\"; chmod 0644 \"$tm
                 "--",
                 "sh",
                 "-c",
-                "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" daemon-reload && \"$4\" try-restart -- \"$5\"",
+                "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" daemon-reload && \"$4\" \"$5\" -- \"$6\"",
                 "_",
             ])
             .arg(dir)
             .arg(path)
             .arg(contents)
             .arg(&self.systemctl_bin)
+            .arg(action)
             .arg(unit)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
@@ -1194,6 +1210,9 @@ impl Prefs for Systemd {
         if key == "irqbalance-ban-ioapic-level" && !self.unit_installed(IRQBALANCE_UNIT) {
             return Some("irqbalance.service not installed".into());
         }
+        if key == "fprintd-no-timeout" && !self.unit_installed(FPRINTD_UNIT) {
+            return Some("fprintd.service not installed".into());
+        }
         if key == "vt2-gnome-no-kmscon" && !self.unit_installed(KMSCON_TEMPLATE_UNIT) {
             return Some("kmsconvt@.service not installed".into());
         }
@@ -1250,6 +1269,15 @@ impl Prefs for Systemd {
                 let unit_ok = IRQBALANCE_BANNED_MODULES
                     .iter()
                     .all(|m| exec_start.contains(&format!("--banmod={m}")));
+                Ok(Some(Value::Bool(file_ok && unit_ok)))
+            }
+            "fprintd-no-timeout" => {
+                let file_ok =
+                    read_optional_file(&self.fprintd_dropin())? == self.fprintd_dropin_contents();
+                let exec_start = self
+                    .show_property(Some(FPRINTD_UNIT), "ExecStart")?
+                    .unwrap_or_default();
+                let unit_ok = exec_start.contains("--no-timeout");
                 Ok(Some(Value::Bool(file_ok && unit_ok)))
             }
             "vt2-gnome-no-kmscon" => Ok(Some(Value::Bool(self.is_unit_masked(KMSCON_TTY2_UNIT)))),
@@ -1362,11 +1390,25 @@ impl Prefs for Systemd {
             ("irqbalance-ban-ioapic-level", Value::Bool(true)) => {
                 let path = self.irqbalance_dropin();
                 let contents = self.irqbalance_dropin_contents();
-                self.write_dropin_reload_and_try_restart(&path, &contents, IRQBALANCE_UNIT)?;
+                self.write_dropin_reload_and_action(
+                    &path,
+                    &contents,
+                    "try-restart",
+                    IRQBALANCE_UNIT,
+                )?;
             }
             ("irqbalance-ban-ioapic-level", Value::Bool(false)) => {
                 let path = self.irqbalance_dropin();
                 self.remove_dropin_reload_and_try_restart(&path, IRQBALANCE_UNIT)?;
+            }
+            ("fprintd-no-timeout", Value::Bool(true)) => {
+                let path = self.fprintd_dropin();
+                let contents = self.fprintd_dropin_contents();
+                self.write_dropin_reload_and_action(&path, &contents, "restart", FPRINTD_UNIT)?;
+            }
+            ("fprintd-no-timeout", Value::Bool(false)) => {
+                let path = self.fprintd_dropin();
+                self.remove_dropin_reload_and_try_restart(&path, FPRINTD_UNIT)?;
             }
             ("vt2-gnome-no-kmscon", Value::Bool(true)) => {
                 self.apply_vt2_gnome_no_kmscon()?;

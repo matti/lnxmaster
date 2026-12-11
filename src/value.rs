@@ -11,6 +11,7 @@ pub enum Value {
     Uint(u64),
     Float(f64),
     Str(Cow<'static, str>),
+    StrArray(Cow<'static, [Cow<'static, str>]>),
     /// A stored value of a type lnxmaster does not write (arrays, tuples, dicts).
     /// Carries the raw GVariant representation for display. Never satisfies a desired value.
     Unsupported(String),
@@ -25,6 +26,7 @@ impl Value {
             Value::Uint(_) => "unsigned integer",
             Value::Float(_) => "float",
             Value::Str(_) => "string",
+            Value::StrArray(_) => "string array",
             Value::Unsupported(_) => "unknown type",
         }
     }
@@ -49,6 +51,16 @@ impl fmt::Display for Value {
             Value::Uint(u) => write!(f, "{u}"),
             Value::Float(x) => write!(f, "{x:?}"),
             Value::Str(s) => write!(f, "\"{s}\""),
+            Value::StrArray(items) => {
+                f.write_str("[")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "\"{item}\"")?;
+                }
+                f.write_str("]")
+            }
             Value::Unsupported(raw) => write!(f, "<{raw}>"),
         }
     }
@@ -84,5 +96,22 @@ mod tests {
             Value::Str(Cow::Borrowed("prefer-dark")).to_string(),
             "\"prefer-dark\""
         );
+        let arr: &[Cow<'static, str>] = &[Cow::Borrowed("a"), Cow::Borrowed("b")];
+        assert_eq!(
+            Value::StrArray(Cow::Borrowed(arr)).to_string(),
+            "[\"a\", \"b\"]"
+        );
+        assert_eq!(Value::StrArray(Cow::Borrowed(&[])).to_string(), "[]");
+    }
+
+    #[test]
+    fn str_array_equality_and_satisfies() {
+        const STATIC_ITEMS: &[Cow<'static, str>] = &[Cow::Borrowed("XF86AudioRaiseVolume")];
+        let borrowed = Value::StrArray(Cow::Borrowed(STATIC_ITEMS));
+        let owned = Value::StrArray(Cow::Owned(vec![Cow::Owned("XF86AudioRaiseVolume".into())]));
+        assert_eq!(borrowed, owned);
+        assert!(owned.satisfies(&borrowed));
+        assert!(!Value::Str(Cow::Borrowed("XF86AudioRaiseVolume")).satisfies(&borrowed));
+        assert!(!borrowed.same_type(&Value::Str(Cow::Borrowed("x"))));
     }
 }

@@ -853,3 +853,143 @@ fn desktop_input_priority_writes_reloads_and_reverts() {
     assert!(!lnxmac_dropin.exists());
     assert!(!nippled_dropin.exists());
 }
+
+#[test]
+fn fprintd_no_timeout_applies_idempotently_and_skips_when_absent() {
+    let dir = TempDir::new("fprintd-no-timeout");
+    let etc_dir = dir.0.join("etc-systemd");
+    let state_dir = dir.0.join("state");
+    let restarts = dir.0.join("restarts.log");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(
+        state_dir.join("fprintd.ExecStart"),
+        "{ path=/usr/libexec/fprintd ; argv[]=/usr/libexec/fprintd }\n",
+    )
+    .unwrap();
+
+    let write_sc = |has_fprintd: bool| -> PathBuf {
+        let sc = dir.0.join(if has_fprintd {
+            "systemctl-present"
+        } else {
+            "systemctl-absent"
+        });
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+  --version)
+    echo "systemd 259"
+    ;;
+  list-unit-files)
+    if [ "{has_fp}" = "1" ]; then
+      echo "fprintd.service static -"
+    fi
+    ;;
+  daemon-reload)
+    if grep -q -- "--no-timeout" "{etc}/system/fprintd.service.d/99-lnxmaster.conf" 2>/dev/null; then
+      printf '%s\n' '{{ path=/usr/libexec/fprintd ; argv[]=/usr/libexec/fprintd --no-timeout }}' > "{state}/fprintd.ExecStart"
+    else
+      printf '%s\n' '{{ path=/usr/libexec/fprintd ; argv[]=/usr/libexec/fprintd }}' > "{state}/fprintd.ExecStart"
+    fi
+    ;;
+  restart|try-restart)
+    printf '%s %s\n' "$1" "$2" >> "{restarts}"
+    ;;
+  show)
+    unit=""
+    prop=""
+    for arg in "$@"; do
+      case "$arg" in
+        show) ;;
+        --property=*) prop="${{arg#--property=}}" ;;
+        --value) ;;
+        *) unit="$arg" ;;
+      esac
+    done
+    if [ "$unit" = "fprintd.service" ] && [ "$prop" = "ExecStart" ]; then
+      cat "$STATE/fprintd.ExecStart"
+    else
+      echo "unexpected show: $unit $prop" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "unexpected systemctl args: $*" >&2
+    exit 1
+    ;;
+esac
+"#,
+            etc = etc_dir.display(),
+            state = state_dir.display(),
+            restarts = restarts.display(),
+            has_fp = if has_fprintd { "1" } else { "0" },
+        );
+        let script = script.replace("$STATE", &state_dir.display().to_string());
+        fs::write(&sc, script).unwrap();
+        fs::set_permissions(&sc, fs::Permissions::from_mode(0o755)).unwrap();
+        sc
+    };
+
+    let setting = &[Setting {
+        schema: SYSTEMD_SCHEMA,
+        key: "fprintd-no-timeout",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::Immediate,
+        description: "Keep fprintd running without idle timeout",
+    }];
+
+    // Skipped when fprintd.service is not installed.
+    let sc_absent = write_sc(false);
+    let mut sd_absent = Systemd::with_test_env(&etc_dir, &sc_absent);
+    let skipped = apply(&mut sd_absent, setting, Mode::Apply);
+    assert!(!skipped.has_failures(), "{:?}", skipped.entries);
+    assert_eq!(
+        skipped.entries[0].status,
+        Status::Skipped("fprintd.service not installed".into())
+    );
+    assert!(!sd_absent.fprintd_dropin().exists());
+
+    // Dry-run reports WouldChange without writing drop-in or restarting.
+    let sc_present = write_sc(true);
+    let mut sd = Systemd::with_test_env(&etc_dir, &sc_present);
+    let dry = apply(&mut sd, setting, Mode::DryRun);
+    assert!(!dry.has_failures(), "{:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!sd.fprintd_dropin().exists());
+    assert!(!restarts.exists());
+
+    // First apply writes drop-in, reloads, and calls restart.
+    let first = apply(&mut sd, setting, Mode::Apply);
+    assert!(!first.has_failures(), "{:?}", first.entries);
+    assert_eq!(first.entries[0].status, Status::Changed);
+    assert_eq!(
+        fs::read_to_string(sd.fprintd_dropin()).unwrap(),
+        "# Managed by lnxmaster\n[Service]\nExecStart=\nExecStart=/usr/libexec/fprintd --no-timeout\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&restarts).unwrap(),
+        "restart fprintd.service\n"
+    );
+
+    // Second apply is a no-op.
+    let second = apply(&mut sd, setting, Mode::Apply);
+    assert!(!second.has_failures(), "{:?}", second.entries);
+    assert_eq!(second.entries[0].status, Status::Unchanged);
+    assert_eq!(
+        fs::read_to_string(&restarts).unwrap(),
+        "restart fprintd.service\n"
+    );
+
+    // Disable removes drop-in and calls try-restart.
+    let mut disable = setting[0].clone();
+    disable.value = Value::Bool(false);
+    let disabled = apply(&mut sd, std::slice::from_ref(&disable), Mode::Apply);
+    assert!(!disabled.has_failures(), "{:?}", disabled.entries);
+    assert_eq!(disabled.entries[0].status, Status::Changed);
+    assert!(!sd.fprintd_dropin().exists());
+    assert_eq!(
+        fs::read_to_string(&restarts).unwrap(),
+        "restart fprintd.service\ntry-restart fprintd.service\n"
+    );
+}

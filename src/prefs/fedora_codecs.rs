@@ -29,6 +29,7 @@ const GSTREAMER_PACKAGES: &[&str] = &[
 ];
 
 const RPMFUSION_PACKAGES: &[&str] = &["rpmfusion-free-release", "rpmfusion-nonfree-release"];
+const GAMESCOPE_STEAM_PACKAGES: &[&str] = &["gamescope", "steam"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OsRelease {
@@ -220,6 +221,7 @@ impl Prefs for FedoraCodecs {
             "gstreamer" => self.rpm_installed(GSTREAMER_PACKAGES)?,
             "vaapi-intel" => self.rpm_installed(&["intel-media-driver"])?,
             "vaapi-amd" => self.rpm_installed(&["mesa-va-drivers-freeworld"])?,
+            "gamescope-steam" => self.rpm_installed(GAMESCOPE_STEAM_PACKAGES)?,
             _ => return Err(Error(format!("unknown fedora-codecs setting: {key}"))),
         };
         Ok(Some(Value::Bool(installed)))
@@ -269,6 +271,11 @@ impl Prefs for FedoraCodecs {
             "vaapi-amd" => {
                 self.swap_or_install("mesa-va-drivers", "mesa-va-drivers-freeworld")?;
                 self.clear_gstreamer_cache();
+            }
+            "gamescope-steam" => {
+                let mut args = vec!["install", "-y"];
+                args.extend_from_slice(GAMESCOPE_STEAM_PACKAGES);
+                self.run_dnf(&args)?;
             }
             _ => return Err(Error(format!("unknown fedora-codecs setting: {key}"))),
         }

@@ -1,0 +1,19 @@
+[Unit]
+Description=Foxconn WWAN modem health and recovery
+After=NetworkManager.service ModemManager.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/modemsquasher daemon
+Restart=on-failure
+RestartSec=10s
+RuntimeDirectory=modemsquasher
+RuntimeDirectoryPreserve=yes
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+KillMode=mixed
+TimeoutStopSec=200s
+
+[Install]
+WantedBy=multi-user.target

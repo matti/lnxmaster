@@ -61,6 +61,8 @@ pub const PAM_SCHEMA: &str = "pam";
 
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
 const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
+const SOUND_SCHEMA: &str = "org.gnome.desktop.sound";
+const MEDIA_KEYS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const POWER_SCHEMA: &str = "org.gnome.settings-daemon.plugins.power";
 const MUTTER_SCHEMA: &str = "org.gnome.mutter";
 const WM_PREFS_SCHEMA: &str = "org.gnome.desktop.wm.preferences";
@@ -89,6 +91,38 @@ const fn touchpad(
 ) -> Setting {
     Setting {
         schema: TOUCHPAD_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn sound(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: SOUND_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn media_keys(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: MEDIA_KEYS_SCHEMA,
         key,
         value,
         matching: Match::Exact,
@@ -354,7 +388,28 @@ const fn pam(
 }
 
 use Effect::{Immediate, Reboot, RelaunchApps, Relogin};
-use Value::{Bool, Int, Str, Uint};
+use Value::{Bool, Int, Str, StrArray, Uint};
+
+const EMPTY_STR_ARRAY: &[Cow<'static, str>] = &[];
+
+const VOLUME_UP_QUIET_KEYS: &[Cow<'static, str>] = &[
+    Cow::Borrowed("XF86AudioRaiseVolume"),
+    Cow::Borrowed("<Ctrl>XF86AudioRaiseVolume"),
+    Cow::Borrowed("<Alt>XF86AudioRaiseVolume"),
+    Cow::Borrowed("<Alt><Ctrl>XF86AudioRaiseVolume"),
+];
+
+const VOLUME_DOWN_QUIET_KEYS: &[Cow<'static, str>] = &[
+    Cow::Borrowed("XF86AudioLowerVolume"),
+    Cow::Borrowed("<Ctrl>XF86AudioLowerVolume"),
+    Cow::Borrowed("<Alt>XF86AudioLowerVolume"),
+    Cow::Borrowed("<Alt><Ctrl>XF86AudioLowerVolume"),
+];
+
+const VOLUME_MUTE_QUIET_KEYS: &[Cow<'static, str>] = &[
+    Cow::Borrowed("XF86AudioMute"),
+    Cow::Borrowed("<Alt>XF86AudioMute"),
+];
 
 #[rustfmt::skip]
 pub const SETTINGS: &[Setting] = &[
@@ -365,6 +420,18 @@ pub const SETTINGS: &[Setting] = &[
 
     // Touchpad: modern pads have firmware palm detection; libinput DWT locks touches until lift.
     touchpad("disable-while-typing", Bool(false), Immediate, "Disable touchpad while typing: off (GNOME default true)"),
+
+    // Sound and volume media keys:
+    // - Disable desktop event feedback sounds (silences Quick Settings slider feedback).
+    // - Clear noisy volume-*-static bindings before assigning the same keys to volume-*-quiet-static,
+    //   because gsd-media-keys unconditionally plays libcanberra audio-volume-change on non-quiet bindings.
+    sound("event-sounds", Bool(false), Immediate, "Disable desktop event feedback sounds"),
+    media_keys("volume-up-static", StrArray(Cow::Borrowed(EMPTY_STR_ARRAY)), Immediate, "Unbind noisy volume-up static keybindings"),
+    media_keys("volume-down-static", StrArray(Cow::Borrowed(EMPTY_STR_ARRAY)), Immediate, "Unbind noisy volume-down static keybindings"),
+    media_keys("volume-mute-static", StrArray(Cow::Borrowed(EMPTY_STR_ARRAY)), Immediate, "Unbind noisy volume-mute static keybindings"),
+    media_keys("volume-up-quiet-static", StrArray(Cow::Borrowed(VOLUME_UP_QUIET_KEYS)), Immediate, "Bind volume-up keys to quiet mode (no audio pop)"),
+    media_keys("volume-down-quiet-static", StrArray(Cow::Borrowed(VOLUME_DOWN_QUIET_KEYS)), Immediate, "Bind volume-down keys to quiet mode (no audio pop)"),
+    media_keys("volume-mute-quiet-static", StrArray(Cow::Borrowed(VOLUME_MUTE_QUIET_KEYS)), Immediate, "Bind volume-mute keys to quiet mode (no audio pop)"),
 
     // Power: never suspend automatically when idle; suspending is up to the user.
     power("sleep-inactive-ac-type", Str(Cow::Borrowed("nothing")), Immediate, "Disable automatic suspend on AC power"),
@@ -383,7 +450,7 @@ pub const SETTINGS: &[Setting] = &[
     startup("whatsapp", Uint(3), Relogin, "Autostart WhatsApp (Karere) on workspace 3 at login"),
     startup("slack", Uint(4), Relogin, "Autostart Slack on workspace 4 at login"),
     startup("shotteri", Bool(true), Relogin, "Autostart Shotteri hidden in the background for instant capture"),
-    startup("workspace-extension", Bool(true), Relogin, "Install and enable GNOME Shell login workspace placement extension"),
+    startup("workspace-extension", Bool(true), Relogin, "Install and enable GNOME Shell workspace placement and brightness repeat extension"),
 
     // Kernel limits, networking, and recovery:
     // - Linux default 128 inotify instances is easily exhausted by terminals, IDEs and agents.
@@ -423,6 +490,7 @@ pub const SETTINGS: &[Setting] = &[
     systemd("vt-placeholders", Bool(true), Immediate, "Show VT role placeholder banners on vt4..vt9 login consoles"),
     systemd("zram-16g", Bool(true), Reboot, "Raise zram0 swap cap to min(ram / 2, 16384) MiB (avoids 8 GiB zram saturation)"),
     systemd("desktop-input-priority", Bool(true), Relogin, "Protect GNOME Shell, lnxmac, and nippled from swap and CPU starvation via user cgroup v2 weights"),
+    systemd("fprintd-no-timeout", Bool(true), Immediate, "Keep fprintd running without idle timeout to avoid unlock cold-start delay"),
 
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
     // (rescue shell, SAK fallback, shutdown screen) is legible on high-DPI displays.
@@ -441,7 +509,9 @@ pub const SETTINGS: &[Setting] = &[
     // Hardware power-management quirks (auto-skipped when matching hardware is absent):
     // - Intel DesignWare I2C hosting Sensel haptic touchpad can lock up with controller timed out
     //   across runtime suspend / D3cold transitions.
+    // - Goodix USB fingerprint sensor (27c6:659c) resets/re-enumerates across USB autosuspend.
     udev("sensel-i2c-no-runtime-pm", Bool(true), Reboot, "Disable runtime PM and D3cold on Intel DesignWare I2C hosting Sensel touchpad"),
+    udev("goodix-fprint-no-autosuspend", Bool(true), Immediate, "Disable USB autosuspend on Goodix fingerprint sensor (27c6:659c)"),
 
     // Firewall: close FedoraWorkstation's open 1025-65535 and SSH ports on Wi-Fi and public-IP cellular links.
     firewall("enabled", Bool(true), Immediate, "Enable firewalld system firewall"),
@@ -576,7 +646,7 @@ mod tests {
             assert_eq!(s.matching, Match::Exact);
         }
 
-        for key in ["zram-16g", "desktop-input-priority"] {
+        for key in ["zram-16g", "desktop-input-priority", "fprintd-no-timeout"] {
             let s = SETTINGS
                 .iter()
                 .find(|s| s.schema == SYSTEMD_SCHEMA && s.key == key)
@@ -636,6 +706,10 @@ mod tests {
         let sensel = find(UDEV_SCHEMA, "sensel-i2c-no-runtime-pm");
         assert_eq!(sensel.value, Bool(true));
         assert_eq!(sensel.effect, Reboot);
+
+        let goodix = find(UDEV_SCHEMA, "goodix-fprint-no-autosuspend");
+        assert_eq!(goodix.value, Bool(true));
+        assert_eq!(goodix.effect, Immediate);
 
         let vc_font = find(VCONSOLE_SCHEMA, "font");
         assert_eq!(vc_font.value, Str(Cow::Borrowed("latarcyrheb-sun32")));
@@ -706,5 +780,51 @@ mod tests {
         assert!(enabled_pos < zone_pos);
         assert_eq!(SETTINGS[enabled_pos].value, Bool(true));
         assert_eq!(SETTINGS[zone_pos].value, Str(Cow::Borrowed("drop")));
+    }
+
+    #[test]
+    fn sound_and_quiet_volume_bindings_ordering_and_values() {
+        let find = |schema, key| {
+            SETTINGS
+                .iter()
+                .position(|s| s.schema == schema && s.key == key)
+                .unwrap_or_else(|| panic!("missing setting {schema} {key}"))
+        };
+
+        let event_sounds = find(SOUND_SCHEMA, "event-sounds");
+        assert_eq!(SETTINGS[event_sounds].value, Bool(false));
+        assert_eq!(SETTINGS[event_sounds].effect, Immediate);
+
+        for (noisy, quiet, expected) in [
+            (
+                "volume-up-static",
+                "volume-up-quiet-static",
+                VOLUME_UP_QUIET_KEYS,
+            ),
+            (
+                "volume-down-static",
+                "volume-down-quiet-static",
+                VOLUME_DOWN_QUIET_KEYS,
+            ),
+            (
+                "volume-mute-static",
+                "volume-mute-quiet-static",
+                VOLUME_MUTE_QUIET_KEYS,
+            ),
+        ] {
+            let noisy_pos = find(MEDIA_KEYS_SCHEMA, noisy);
+            let quiet_pos = find(MEDIA_KEYS_SCHEMA, quiet);
+            assert!(
+                noisy_pos < quiet_pos,
+                "{noisy} must precede {quiet} so gsd-media-keys ungrabs before grabbing"
+            );
+            assert_eq!(
+                SETTINGS[noisy_pos].value,
+                StrArray(Cow::Borrowed(EMPTY_STR_ARRAY))
+            );
+            assert_eq!(SETTINGS[quiet_pos].value, StrArray(Cow::Borrowed(expected)));
+            assert_eq!(SETTINGS[noisy_pos].effect, Immediate);
+            assert_eq!(SETTINGS[quiet_pos].effect, Immediate);
+        }
     }
 }

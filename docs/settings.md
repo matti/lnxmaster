@@ -18,6 +18,25 @@ GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and
 |---|---|---|---|
 | `disable-while-typing` | `b` (bool) | `false` | Turn off libinput's disable-while-typing lockout (GNOME default `true`, 500 ms timeout). When enabled, any touch starting even 1 ms before the timeout expires is tagged as a palm and ignored permanently until the finger is lifted and placed down again. Modern touchpads (such as Sensel haptic pads) report firmware palm detection (`MT_TOOL_PALM`), and libinput keeps edge-zone palm detection active on its own. |
 
+## Sound (`org.gnome.desktop.sound`)
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `event-sounds` | `b` (bool) | `false` | Disable desktop event feedback sounds (GNOME default `true`), silencing `MetaSoundPlayer` feedback such as the Quick Settings volume slider pop. |
+
+## Media keys (`org.gnome.settings-daemon.plugins.media-keys`)
+
+`gsd-media-keys` ignores `event-sounds` and unconditionally plays `audio-volume-change` via `libcanberra` for the standard `volume-*-static` bindings. Clearing `volume-*-static` before assigning the keys to `volume-*-quiet-static` keeps all volume shortcuts active with zero pop sound.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `volume-up-static` | `as` (string array) | `@as []` | Clear noisy default volume-up static keybindings before rebinding to quiet mode. |
+| `volume-down-static` | `as` (string array) | `@as []` | Clear noisy default volume-down static keybindings before rebinding to quiet mode. |
+| `volume-mute-static` | `as` (string array) | `@as []` | Clear noisy default volume-mute static keybindings before rebinding to quiet mode. |
+| `volume-up-quiet-static` | `as` (string array) | `['XF86AudioRaiseVolume', '<Ctrl>XF86AudioRaiseVolume', '<Alt>XF86AudioRaiseVolume', '<Alt><Ctrl>XF86AudioRaiseVolume']` | Bind volume-up keys to quiet mode (no audio feedback). |
+| `volume-down-quiet-static` | `as` (string array) | `['XF86AudioLowerVolume', '<Ctrl>XF86AudioLowerVolume', '<Alt>XF86AudioLowerVolume', '<Alt><Ctrl>XF86AudioLowerVolume']` | Bind volume-down keys to quiet mode (no audio feedback). |
+| `volume-mute-quiet-static` | `as` (string array) | `['XF86AudioMute', '<Alt>XF86AudioMute']` | Bind volume-mute keys to quiet mode (no audio feedback). |
+
 ## Power (`org.gnome.settings-daemon.plugins.power`)
 
 | Key | Type | Value | What and why |
@@ -43,7 +62,7 @@ Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and
 | `whatsapp` | `u` (uint64) | `3` | Autostart WhatsApp via Karere (`io.github.tobagin.karere`) and place it on workspace 3 at login. |
 | `slack` | `u` (uint64) | `4` | Autostart Slack (`com.slack.Slack`) and place it on workspace 4 at login. |
 | `shotteri` | `b` (bool) | `true` | Autostart Shotteri (`software.finerthings.Shotteri`) hidden in the background (`--hidden`) so capture shortcuts trigger instantaneously without cold GTK startup. |
-| `workspace-extension` | `b` (bool) | `true` | Install and enable `lnxmaster@matti.github.io` in GNOME Shell so autostart entries with `X-Lnxmaster-Workspace` are placed onto their workspaces at login (takes effect on next login on Wayland). |
+| `workspace-extension` | `b` (bool) | `true` | Install and enable `lnxmaster@matti.github.io` in GNOME Shell so autostart entries with `X-Lnxmaster-Workspace` are placed onto their workspaces at login (takes effect on next login on Wayland) and slow ACPI brightness key repeats are smoothly accelerated to match fast keyboard repeat speed. |
 
 ## Display (`display`)
 
@@ -95,6 +114,7 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `vt-placeholders` | `b` (bool) | `true` | Install `/etc/bareland-vt/vt4.issue` through `vt9.issue` and systemd drop-ins for `kmsconvt@tty4..tty8` and `getty@tty9` so each VT clearly displays its assigned role and navigation map before login. |
 | `zram-16g` | `b` (bool) | `true` | Write `/etc/systemd/zram-generator.conf` with `zram-size = min(ram / 2, 16384)` (takes effect on reboot; skipped automatically when `zram-generator` is absent). Fedora's default `min(ram, 8192)` caps `zram0` at 8 GiB even on 32 GiB laptops, saturating swap under heavy container/browser workloads. |
 | `desktop-input-priority` | `b` (bool) | `true` | Install user systemd cgroup v2 drop-ins (`/etc/systemd/user/{org.gnome.Shell@.service,lnxmac.service,nippled.service}.d/99-lnxmaster.conf`) setting `CPUWeight=500`, `IOWeight=500`, and `MemoryLow=512M` (GNOME Shell) / `32M` (`lnxmac`, `nippled`). Protects the Wayland compositor and input daemons from memory reclaim and CPU/IO starvation without setting negative `Nice=` in unprivileged user units. |
+| `fprintd-no-timeout` | `b` (bool) | `true` | Install `/etc/systemd/system/fprintd.service.d/99-lnxmaster.conf` running `/usr/libexec/fprintd --no-timeout`, reload systemd, and restart `fprintd.service`. Avoids the ~450 ms D-Bus cold-start and USB sensor reset on every screen unlock and `sudo`. Skipped automatically when `fprintd.service` is not installed. |
 
 ## Virtual console (`vconsole`)
 
@@ -123,11 +143,12 @@ Reads supplementary group membership from `/etc/group` (no root required) and ad
 
 ## Hardware power management (`udev`)
 
-Hardware-gated udev rules in `/etc/udev/rules.d/` reloaded with `udevadm control --reload-rules` without touching live sysfs attributes (takes effect cleanly on the next reboot). Skipped automatically on machines without matching hardware.
+Hardware-gated udev rules in `/etc/udev/rules.d/` reloaded with `udevadm control --reload-rules`. Skipped automatically on machines without matching hardware.
 
 | Key | Type | Value | What and why |
 |---|---|---|---|
 | `sensel-i2c-no-runtime-pm` | `b` (bool) | `true` | When a Sensel I2C-HID touchpad (`i2c-SNSL*`) is attached to an Intel DesignWare I2C controller (`0x8086` PCI parent + `i2c_designware.*`), installs `/etc/udev/rules.d/99-lnxmaster-sensel-i2c.rules` setting `power/control="on"` and `d3cold_allowed="0"` to prevent `i2c_designware` `controller timed out` lockups across D3/runtime-PM transitions. |
+| `goodix-fprint-no-autosuspend` | `b` (bool) | `true` | When a Goodix USB fingerprint sensor (`27c6:659c`) is present, installs `/etc/udev/rules.d/99-lnxmaster-goodix-fprint.rules` setting `ATTR{power/control}="on"` and triggers a `change` uevent so USB autosuspend is disabled immediately without waiting for a reboot. |
 
 ## Firewall (`firewall`)
 

@@ -14,6 +14,194 @@ const KEY_WORKSPACE = 'X-Lnxmaster-Workspace';
 const KEY_APP_ID = 'X-Lnxmaster-AppId';
 const KEY_WM_CLASSES = 'X-Lnxmaster-WMClasses';
 
+const FIRST_REPEAT_WINDOW_MS = 650;
+const HOLD_REPEAT_WINDOW_MS = 450;
+const FAST_NATIVE_REPEAT_MS = 60;
+const BRIGHTNESS_TICK_MS = 25;
+const TARGET_BRIGHTNESS_RATE_PER_SEC = 0.90;
+const MAX_BURST_MULTIPLIER = 4.0;
+const MAX_MICRO_STEP = 0.025;
+const MAX_BURST_DURATION_MS = 175;
+
+export function planBrightnessBurst(state, scale, direction, nowMs, nSteps) {
+    const baseStep = 1.0 / Math.max(1, nSteps);
+    const dt = nowMs - state.lastEventMs;
+    const windowMs = state.repeatCount === 0 ? FIRST_REPEAT_WINDOW_MS : HOLD_REPEAT_WINDOW_MS;
+    const continuing =
+        state.scale === scale &&
+        state.direction === direction &&
+        state.lastEventMs > 0 &&
+        dt >= 0 &&
+        dt <= windowMs;
+
+    state.scale = scale;
+    state.direction = direction;
+    state.lastEventMs = nowMs;
+
+    if (!continuing) {
+        state.repeatCount = 0;
+        return {totalDelta: baseStep, ticks: 1, intervalMs: 0};
+    }
+
+    state.repeatCount += 1;
+
+    if (dt <= FAST_NATIVE_REPEAT_MS || state.repeatCount < 2)
+        return {totalDelta: baseStep, ticks: 1, intervalMs: 0};
+
+    const desiredDelta = (dt / 1000.0) * TARGET_BRIGHTNESS_RATE_PER_SEC;
+    const totalDelta = Math.max(baseStep, Math.min(baseStep * MAX_BURST_MULTIPLIER, desiredDelta));
+    const maxTicksForCadence = Math.max(
+        1,
+        Math.floor(Math.min(dt * 0.85, MAX_BURST_DURATION_MS) / BRIGHTNESS_TICK_MS) + 1
+    );
+    const ticks = Math.max(1, Math.min(maxTicksForCadence, Math.ceil(totalDelta / MAX_MICRO_STEP)));
+    return {totalDelta, ticks, intervalMs: BRIGHTNESS_TICK_MS};
+}
+
+function createEmptyRepeatState() {
+    return {
+        scale: null,
+        direction: 0,
+        lastEventMs: 0,
+        repeatCount: 0,
+    };
+}
+
+class BrightnessRepeatAccelerator {
+    constructor() {
+        this._enabled = false;
+        this._enableEpoch = 0;
+        this._proto = null;
+        this._origStepUp = null;
+        this._origStepDown = null;
+        this._repeatState = createEmptyRepeatState();
+        this._burstTimerId = 0;
+        this._burstScale = null;
+        this._burstDestroyId = 0;
+    }
+
+    enable() {
+        if (this._enabled)
+            return;
+        this._enabled = true;
+        const epoch = ++this._enableEpoch;
+
+        import('resource:///org/gnome/shell/misc/brightnessManager.js')
+            .then(mod => {
+                if (!this._enabled || this._enableEpoch !== epoch || this._proto)
+                    return;
+                const proto = mod?.BrightnessScale?.prototype;
+                if (!proto || typeof proto.stepUp !== 'function' || typeof proto.stepDown !== 'function')
+                    return;
+
+                const accel = this;
+                this._proto = proto;
+                this._origStepUp = proto.stepUp;
+                this._origStepDown = proto.stepDown;
+
+                proto.stepUp = function (...args) {
+                    return accel._step(this, 1, accel._origStepUp, args);
+                };
+                proto.stepDown = function (...args) {
+                    return accel._step(this, -1, accel._origStepDown, args);
+                };
+            })
+            .catch(err => {
+                console.debug('lnxmaster brightness accelerator skipped:', err);
+            });
+    }
+
+    disable() {
+        this._enabled = false;
+        this._enableEpoch++;
+        this._cancelBurst();
+        this._repeatState = createEmptyRepeatState();
+
+        if (this._proto) {
+            this._proto.stepUp = this._origStepUp;
+            this._proto.stepDown = this._origStepDown;
+            this._proto = null;
+            this._origStepUp = null;
+            this._origStepDown = null;
+        }
+    }
+
+    _step(scale, direction, origMethod, args) {
+        this._cancelBurst();
+
+        const nSteps = scale?.nSteps;
+        if (!Number.isFinite(nSteps) || nSteps <= 0)
+            return origMethod.apply(scale, args);
+
+        const nowMs = Math.floor(GLib.get_monotonic_time() / 1000);
+        const plan = planBrightnessBurst(this._repeatState, scale, direction, nowMs, nSteps);
+
+        if (plan.ticks <= 1)
+            return origMethod.apply(scale, args);
+
+        const tickDelta = plan.totalDelta / plan.ticks;
+        scale.value = Math.min(1.0, Math.max(0.0, scale.value + direction * tickDelta));
+
+        const atBoundary = direction > 0 ? scale.value >= 1.0 : scale.value <= 0.0;
+        if (atBoundary)
+            return undefined;
+
+        let remaining = plan.ticks - 1;
+        let expectedValue = scale.value;
+
+        this._burstScale = scale;
+        try {
+            this._burstDestroyId = scale.connect('destroy', () => {
+                this._cancelBurst();
+                this._repeatState = createEmptyRepeatState();
+            });
+        } catch {
+            this._burstDestroyId = 0;
+        }
+        this._burstTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, plan.intervalMs, () => {
+            if (!this._enabled || this._burstScale !== scale || Math.abs(scale.value - expectedValue) > 0.002) {
+                this._clearBurstHandles();
+                return GLib.SOURCE_REMOVE;
+            }
+
+            scale.value = Math.min(1.0, Math.max(0.0, scale.value + direction * tickDelta));
+            expectedValue = scale.value;
+            remaining -= 1;
+
+            const reachedBoundary = direction > 0 ? scale.value >= 1.0 : scale.value <= 0.0;
+            if (remaining <= 0 || reachedBoundary) {
+                this._clearBurstHandles();
+                return GLib.SOURCE_REMOVE;
+            }
+
+            return GLib.SOURCE_CONTINUE;
+        });
+
+        return undefined;
+    }
+
+    _clearBurstHandles() {
+        this._burstTimerId = 0;
+        if (this._burstDestroyId && this._burstScale) {
+            try {
+                this._burstScale.disconnect(this._burstDestroyId);
+            } catch {
+                // Ignore if already destroyed.
+            }
+        }
+        this._burstDestroyId = 0;
+        this._burstScale = null;
+    }
+
+    _cancelBurst() {
+        if (this._burstTimerId) {
+            GLib.Source.remove(this._burstTimerId);
+            this._burstTimerId = 0;
+        }
+        this._clearBurstHandles();
+    }
+}
+
 function tryGetBoolean(keyFile, group, key, fallback) {
     try {
         return keyFile.get_boolean(group, key);
@@ -170,10 +358,12 @@ export class LnxmasterStartupImpl {
         this._activeWsChangedId = 0;
         this._warmups = new Map();
         this._pendingWarmupTimers = new Map();
+        this._brightnessAccel = new BrightnessRepeatAccelerator();
     }
 
     enable() {
         const state = this._state;
+        this._brightnessAccel.enable();
 
         if (!state.initialized) {
             state.initialized = true;
@@ -219,6 +409,7 @@ export class LnxmasterStartupImpl {
     }
 
     disable() {
+        this._brightnessAccel.disable();
         this._stopWatching();
         this._cleanupAllWarmups();
     }

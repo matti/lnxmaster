@@ -19,9 +19,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const DEFAULT_I2C_DEVICES_DIR: &str = "/sys/bus/i2c/devices";
+const DEFAULT_USB_DEVICES_DIR: &str = "/sys/bus/usb/devices";
 const DEFAULT_UDEV_RULES_DIR: &str = "/etc/udev/rules.d";
 const SENSEL_RULE_NAME: &str = "99-lnxmaster-sensel-i2c.rules";
+const GOODIX_FPRINT_RULE_NAME: &str = "99-lnxmaster-goodix-fprint.rules";
 const INTEL_VENDOR_ID: &str = "0x8086";
+const GOODIX_USB_VENDOR: &str = "27c6";
+const GOODIX_USB_PRODUCT: &str = "659c";
 
 /// Discovered Intel DesignWare I2C controller hosting a Sensel I2C-HID touchpad.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +39,7 @@ pub struct SenselI2cController {
 #[derive(Debug)]
 pub struct Udev {
     i2c_devices_dir: PathBuf,
+    usb_devices_dir: PathBuf,
     udev_rules_dir: PathBuf,
     udevadm_bin: PathBuf,
     allow_sudo: bool,
@@ -50,6 +55,7 @@ impl Udev {
     pub fn new() -> Self {
         Self {
             i2c_devices_dir: PathBuf::from(DEFAULT_I2C_DEVICES_DIR),
+            usb_devices_dir: PathBuf::from(DEFAULT_USB_DEVICES_DIR),
             udev_rules_dir: PathBuf::from(DEFAULT_UDEV_RULES_DIR),
             udevadm_bin: PathBuf::from("udevadm"),
             allow_sudo: true,
@@ -65,14 +71,24 @@ impl Udev {
     ) -> Self {
         Self {
             i2c_devices_dir: i2c_devices_dir.into(),
+            usb_devices_dir: PathBuf::new(),
             udev_rules_dir: udev_rules_dir.into(),
             udevadm_bin: udevadm_bin.into(),
             allow_sudo: false,
         }
     }
 
+    pub fn with_usb_devices_dir(mut self, usb_devices_dir: impl Into<PathBuf>) -> Self {
+        self.usb_devices_dir = usb_devices_dir.into();
+        self
+    }
+
     pub fn sensel_rule_path(&self) -> PathBuf {
         self.udev_rules_dir.join(SENSEL_RULE_NAME)
+    }
+
+    pub fn goodix_fprint_rule_path(&self) -> PathBuf {
+        self.udev_rules_dir.join(GOODIX_FPRINT_RULE_NAME)
     }
 
     fn is_installed(&self) -> bool {
@@ -92,16 +108,76 @@ impl Udev {
         }
     }
 
-    fn write_rule_and_reload(&self, path: &Path, contents: &str) -> Result<()> {
+    fn discover_goodix_fprint_devices(&self) -> Vec<PathBuf> {
+        discover_usb_devices(&self.usb_devices_dir, GOODIX_USB_VENDOR, GOODIX_USB_PRODUCT)
+    }
+
+    fn expected_goodix_fprint_rule() -> String {
+        render_goodix_fprint_udev_rules()
+    }
+
+    fn write_rule_and_reload(
+        &self,
+        path: &Path,
+        contents: &str,
+        trigger_usb: Option<(&str, &str)>,
+    ) -> Result<()> {
         let dir = path
             .parent()
             .ok_or_else(|| Error(format!("invalid udev rule path: {}", path.display())))?;
         match write_file_direct(dir, path, contents) {
-            Ok(()) => self.reload_rules(),
+            Ok(()) => {
+                self.reload_rules()?;
+                if let Some((vendor, product)) = trigger_usb {
+                    self.trigger_usb_change(vendor, product)?;
+                }
+                Ok(())
+            }
             Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
-                self.write_and_reload_with_sudo(dir, path, contents)
+                self.write_and_reload_with_sudo(dir, path, contents, trigger_usb)
             }
             Err(err) => Err(Error(format!("failed to write {}: {err}", path.display()))),
+        }
+    }
+
+    fn trigger_usb_change(&self, vendor: &str, product: &str) -> Result<()> {
+        let args = [
+            "trigger".to_string(),
+            "--action=change".to_string(),
+            "--subsystem-match=usb".to_string(),
+            format!("--attr-match=idVendor={vendor}"),
+            format!("--attr-match=idProduct={product}"),
+        ];
+        let output = Command::new(&self.udevadm_bin)
+            .args(&args)
+            .output()
+            .map_err(|err| Error(format!("failed to run udevadm trigger: {err}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if self.allow_sudo && looks_like_permission_error(&stderr) {
+            let status = Command::new("sudo")
+                .arg("--")
+                .arg(&self.udevadm_bin)
+                .args(&args)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map_err(|err| Error(format!("failed to run sudo udevadm trigger: {err}")))?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(Error(format!("sudo udevadm trigger exited with {status}")));
+        }
+        if stderr.is_empty() {
+            Err(Error(format!(
+                "udevadm trigger exited with {}",
+                output.status
+            )))
+        } else {
+            Err(Error(stderr))
         }
     }
 
@@ -147,30 +223,56 @@ impl Udev {
         }
     }
 
-    fn write_and_reload_with_sudo(&self, dir: &Path, path: &Path, contents: &str) -> Result<()> {
-        let status = Command::new("sudo")
-            .args([
-                "--",
-                "sh",
-                "-c",
-                "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" control --reload-rules",
-                "_",
-            ])
-            .arg(dir)
-            .arg(path)
-            .arg(contents)
-            .arg(&self.udevadm_bin)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .map_err(|err| {
-                if err.kind() == ErrorKind::NotFound {
-                    Error("sudo command not found (run as root to install udev rules)".into())
-                } else {
-                    Error(format!("failed to run sudo: {err}"))
-                }
-            })?;
+    fn write_and_reload_with_sudo(
+        &self,
+        dir: &Path,
+        path: &Path,
+        contents: &str,
+        trigger_usb: Option<(&str, &str)>,
+    ) -> Result<()> {
+        let status = match trigger_usb {
+            Some((vendor, product)) => Command::new("sudo")
+                .args([
+                    "--",
+                    "sh",
+                    "-c",
+                    "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" control --reload-rules && \"$4\" trigger --action=change --subsystem-match=usb --attr-match=\"idVendor=$5\" --attr-match=\"idProduct=$6\"",
+                    "_",
+                ])
+                .arg(dir)
+                .arg(path)
+                .arg(contents)
+                .arg(&self.udevadm_bin)
+                .arg(vendor)
+                .arg(product)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status(),
+            None => Command::new("sudo")
+                .args([
+                    "--",
+                    "sh",
+                    "-c",
+                    "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" control --reload-rules",
+                    "_",
+                ])
+                .arg(dir)
+                .arg(path)
+                .arg(contents)
+                .arg(&self.udevadm_bin)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status(),
+        }
+        .map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                Error("sudo command not found (run as root to install udev rules)".into())
+            } else {
+                Error(format!("failed to run sudo: {err}"))
+            }
+        })?;
         if status.success() {
             Ok(())
         } else {
@@ -213,6 +315,10 @@ impl Prefs for Udev {
         if key == "sensel-i2c-no-runtime-pm" && self.discover_sensel_controllers().is_empty() {
             return Some("Sensel I2C touchpad on Intel DesignWare I2C not present".into());
         }
+        if key == "goodix-fprint-no-autosuspend" && self.discover_goodix_fprint_devices().is_empty()
+        {
+            return Some("Goodix USB fingerprint sensor (27c6:659c) not present".into());
+        }
         None
     }
 
@@ -235,6 +341,26 @@ impl Prefs for Udev {
                 };
                 Ok(Some(Value::Bool(matches)))
             }
+            "goodix-fprint-no-autosuspend" => {
+                let devices = self.discover_goodix_fprint_devices();
+                if devices.is_empty() {
+                    return Ok(Some(Value::Bool(false)));
+                }
+                let path = self.goodix_fprint_rule_path();
+                let rule_ok = match fs::read_to_string(&path) {
+                    Ok(actual) => actual == Self::expected_goodix_fprint_rule(),
+                    Err(err) if err.kind() == ErrorKind::NotFound => false,
+                    Err(err) => {
+                        return Err(Error(format!("failed to read {}: {err}", path.display())));
+                    }
+                };
+                let live_ok = devices.iter().all(|dev| {
+                    fs::read_to_string(dev.join("power/control"))
+                        .map(|s| s.trim() == "on")
+                        .unwrap_or(false)
+                });
+                Ok(Some(Value::Bool(rule_ok && live_ok)))
+            }
             other => Err(Error(format!("unsupported udev key: {other}"))),
         }
     }
@@ -249,10 +375,28 @@ impl Prefs for Udev {
                     Error("Sensel I2C touchpad on Intel DesignWare I2C not found".into())
                 })?;
                 let path = self.sensel_rule_path();
-                self.write_rule_and_reload(&path, &expected)?;
+                self.write_rule_and_reload(&path, &expected, None)?;
             }
             ("sensel-i2c-no-runtime-pm", Value::Bool(false)) => {
                 let path = self.sensel_rule_path();
+                self.remove_rule_and_reload(&path)?;
+            }
+            ("goodix-fprint-no-autosuspend", Value::Bool(true)) => {
+                if self.discover_goodix_fprint_devices().is_empty() {
+                    return Err(Error(
+                        "Goodix USB fingerprint sensor (27c6:659c) not found".into(),
+                    ));
+                }
+                let expected = Self::expected_goodix_fprint_rule();
+                let path = self.goodix_fprint_rule_path();
+                self.write_rule_and_reload(
+                    &path,
+                    &expected,
+                    Some((GOODIX_USB_VENDOR, GOODIX_USB_PRODUCT)),
+                )?;
+            }
+            ("goodix-fprint-no-autosuspend", Value::Bool(false)) => {
+                let path = self.goodix_fprint_rule_path();
                 self.remove_rule_and_reload(&path)?;
             }
             (other, val) => {
@@ -380,6 +524,37 @@ fn looks_like_permission_error(stderr: &str) -> bool {
     lower.contains("permission denied")
         || lower.contains("access denied")
         || lower.contains("operation not permitted")
+}
+
+/// Scan `usb_devices_dir` (`/sys/bus/usb/devices`) for devices matching `vendor:product`.
+pub fn discover_usb_devices(usb_devices_dir: &Path, vendor: &str, product: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(usb_devices_dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let dev_path = entry.path();
+        let Ok(v) = fs::read_to_string(dev_path.join("idVendor")) else {
+            continue;
+        };
+        let Ok(p) = fs::read_to_string(dev_path.join("idProduct")) else {
+            continue;
+        };
+        if v.trim().eq_ignore_ascii_case(vendor) && p.trim().eq_ignore_ascii_case(product) {
+            found.push(dev_path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Render deterministic udev rules disabling USB autosuspend on Goodix fingerprint sensor 27c6:659c.
+pub fn render_goodix_fprint_udev_rules() -> String {
+    format!(
+        "# Managed by lnxmaster\n\
+         # Keep Goodix USB fingerprint sensor ({GOODIX_USB_VENDOR}:{GOODIX_USB_PRODUCT}) awake (avoid USB autosuspend reset delay on unlock)\n\
+         ACTION==\"add|change\", SUBSYSTEM==\"usb\", ATTR{{idVendor}}==\"{GOODIX_USB_VENDOR}\", ATTR{{idProduct}}==\"{GOODIX_USB_PRODUCT}\", ATTR{{power/control}}=\"on\"\n"
+    )
 }
 
 #[cfg(test)]

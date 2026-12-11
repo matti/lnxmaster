@@ -150,6 +150,79 @@ fn system_backends_round_trip_and_idempotency() {
     );
     assert_eq!(
         prefs
+            .read("org.gnome.desktop.sound", "event-sounds")
+            .unwrap(),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.media-keys",
+                "volume-up-static"
+            )
+            .unwrap(),
+        Some(Value::StrArray(Cow::Borrowed(&[])))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.media-keys",
+                "volume-down-static"
+            )
+            .unwrap(),
+        Some(Value::StrArray(Cow::Borrowed(&[])))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.media-keys",
+                "volume-mute-static"
+            )
+            .unwrap(),
+        Some(Value::StrArray(Cow::Borrowed(&[])))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.media-keys",
+                "volume-up-quiet-static"
+            )
+            .unwrap(),
+        Some(Value::StrArray(Cow::Borrowed(&[
+            Cow::Borrowed("XF86AudioRaiseVolume"),
+            Cow::Borrowed("<Ctrl>XF86AudioRaiseVolume"),
+            Cow::Borrowed("<Alt>XF86AudioRaiseVolume"),
+            Cow::Borrowed("<Alt><Ctrl>XF86AudioRaiseVolume"),
+        ])))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.media-keys",
+                "volume-down-quiet-static"
+            )
+            .unwrap(),
+        Some(Value::StrArray(Cow::Borrowed(&[
+            Cow::Borrowed("XF86AudioLowerVolume"),
+            Cow::Borrowed("<Ctrl>XF86AudioLowerVolume"),
+            Cow::Borrowed("<Alt>XF86AudioLowerVolume"),
+            Cow::Borrowed("<Alt><Ctrl>XF86AudioLowerVolume"),
+        ])))
+    );
+    assert_eq!(
+        prefs
+            .read(
+                "org.gnome.settings-daemon.plugins.media-keys",
+                "volume-mute-quiet-static"
+            )
+            .unwrap(),
+        Some(Value::StrArray(Cow::Borrowed(&[
+            Cow::Borrowed("XF86AudioMute"),
+            Cow::Borrowed("<Alt>XF86AudioMute"),
+        ])))
+    );
+    assert_eq!(
+        prefs
             .read(
                 "org.gnome.settings-daemon.plugins.power",
                 "sleep-inactive-ac-type"

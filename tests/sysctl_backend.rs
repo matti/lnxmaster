@@ -5,6 +5,7 @@ use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{Prefs, Sysctl};
 use lnxmaster::settings::{Effect, Match, SYSCTL_SCHEMA, Setting};
 use lnxmaster::value::Value;
+use std::borrow::Cow;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,4 +70,59 @@ fn sysctl_missing_key_reports_error() {
             .read(SYSCTL_SCHEMA, "fs.inotify.nonexistent_key")
             .is_err()
     );
+}
+
+#[test]
+fn sysctl_updates_string_and_uint_network_settings() {
+    let dir = TempDir::new("net");
+    let proc_sys = dir.0.join("proc-sys");
+    let sysctl_d = dir.0.join("sysctl.d");
+
+    let cc_path = proc_sys.join("net/ipv4/tcp_congestion_control");
+    let rp_path = proc_sys.join("net/ipv4/conf/default/rp_filter");
+    fs::create_dir_all(cc_path.parent().unwrap()).unwrap();
+    fs::create_dir_all(rp_path.parent().unwrap()).unwrap();
+    fs::write(&cc_path, "cubic\n").unwrap();
+    fs::write(&rp_path, "1\n").unwrap();
+
+    const NET: &[Setting] = &[
+        Setting {
+            schema: SYSCTL_SCHEMA,
+            key: "net.ipv4.tcp_congestion_control",
+            value: Value::Str(Cow::Borrowed("bbr")),
+            matching: Match::Exact,
+            effect: Effect::Immediate,
+            description: "TCP congestion control",
+        },
+        Setting {
+            schema: SYSCTL_SCHEMA,
+            key: "net.ipv4.conf.default.rp_filter",
+            value: Value::Uint(2),
+            matching: Match::Exact,
+            effect: Effect::Immediate,
+            description: "Default rp_filter",
+        },
+    ];
+
+    let mut sysctl = Sysctl::with_dirs(&proc_sys, &sysctl_d);
+    let outcome = apply(&mut sysctl, NET, Mode::Apply);
+    assert!(!outcome.has_failures());
+    assert_eq!(outcome.entries[0].status, Status::Changed);
+    assert_eq!(
+        outcome.entries[0].old,
+        Some(Value::Str(Cow::Owned("cubic".into())))
+    );
+    assert_eq!(outcome.entries[1].status, Status::Changed);
+    assert_eq!(outcome.entries[1].old, Some(Value::Uint(1)));
+
+    assert_eq!(fs::read_to_string(&cc_path).unwrap(), "bbr\n");
+    assert_eq!(fs::read_to_string(&rp_path).unwrap(), "2\n");
+    let conf = fs::read_to_string(sysctl.conf_path()).unwrap();
+    assert!(conf.contains("net.ipv4.tcp_congestion_control = bbr\n"));
+    assert!(conf.contains("net.ipv4.conf.default.rp_filter = 2\n"));
+
+    // Second run must be idempotent.
+    let second = apply(&mut sysctl, NET, Mode::Apply);
+    assert!(!second.has_failures());
+    assert!(second.entries.iter().all(|e| e.status == Status::Unchanged));
 }

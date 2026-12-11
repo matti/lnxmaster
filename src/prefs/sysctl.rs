@@ -214,7 +214,7 @@ pub fn format_sysctl_value(value: &Value) -> Result<String> {
             }
             Ok(s.to_string())
         }
-        Value::Float(_) | Value::Unsupported(_) => Err(Error(format!(
+        Value::Float(_) | Value::StrArray(_) | Value::Unsupported(_) => Err(Error(format!(
             "cannot write {} to sysctl",
             value.type_name()
         ))),

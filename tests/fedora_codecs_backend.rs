@@ -72,6 +72,14 @@ const CODEC_SETTINGS: &[Setting] = &[
         effect: Effect::RelaunchApps,
         description: "AMD VA-API",
     },
+    Setting {
+        schema: FEDORA_CODECS_SCHEMA,
+        key: "gamescope-steam",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::Immediate,
+        description: "Gamescope and Steam",
+    },
 ];
 
 fn write_mock_rpm_dnf(dir: &Path, initial_pkgs: &[&str]) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
@@ -200,6 +208,7 @@ fn fedora_intel_codecs_dry_run_apply_and_idempotency() {
         dry.entries[4].status,
         Status::Skipped("no AMD GPU detected".into())
     );
+    assert_eq!(dry.entries[5].status, Status::WouldChange);
     assert!(fs::read_to_string(&log).unwrap().is_empty());
     assert!(gst_cache.exists(), "dry-run must not clear gstreamer cache");
 
@@ -217,6 +226,7 @@ fn fedora_intel_codecs_dry_run_apply_and_idempotency() {
         first.entries[4].status,
         Status::Skipped("no AMD GPU detected".into())
     );
+    assert_eq!(first.entries[5].status, Status::Changed);
     assert!(first.needs_relaunch());
 
     let dnf_calls = fs::read_to_string(&log).unwrap();
@@ -229,6 +239,7 @@ fn fedora_intel_codecs_dry_run_apply_and_idempotency() {
     assert!(
         dnf_calls.contains("swap -y libva-intel-media-driver intel-media-driver --allowerasing")
     );
+    assert!(dnf_calls.contains("install -y gamescope steam"));
 
     let second = apply(&mut backend, CODEC_SETTINGS, Mode::Apply);
     assert!(!second.has_failures());
@@ -240,6 +251,7 @@ fn fedora_intel_codecs_dry_run_apply_and_idempotency() {
         second.entries[4].status,
         Status::Skipped("no AMD GPU detected".into())
     );
+    assert_eq!(second.entries[5].status, Status::Unchanged);
 }
 
 #[test]

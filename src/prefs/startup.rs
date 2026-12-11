@@ -285,8 +285,25 @@ impl Startup {
             }
 
             if self.run_gnome_extensions {
-                // Best effort: on Wayland, GNOME Shell only discovers newly written
-                // user extensions at the next login, so this may fail until relogin.
+                // Best effort: if the extension is already active in the running Wayland
+                // session, disable it first so extension.js hot-reloads the updated impl.js
+                // via its cache-busting dynamic import. On a brand-new install, GNOME Shell
+                // discovers user extensions only at the next login.
+                let enabled_now = Command::new("gnome-extensions")
+                    .args(["list", "--enabled"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .is_some_and(|o| {
+                        String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .any(|line| line.trim() == EXTENSION_UUID)
+                    });
+                if enabled_now {
+                    let _ = Command::new("gnome-extensions")
+                        .args(["disable", EXTENSION_UUID])
+                        .output();
+                }
                 let _ = Command::new("gnome-extensions")
                     .args(["enable", EXTENSION_UUID])
                     .output();
