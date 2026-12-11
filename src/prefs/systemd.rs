@@ -3,6 +3,9 @@
 //! and verifies live effective properties via `systemctl show`. Reads need no root; writes fall
 //! back to `sudo` when permission is required.
 
+mod bestlinkd_shaper;
+mod modemsquasher;
+
 use super::Prefs;
 use crate::error::{Error, Result};
 use crate::settings::SYSTEMD_SCHEMA;
@@ -19,14 +22,48 @@ const CONF_HEADER: &str = "# Managed by lnxmaster";
 const MODEMMANAGER_UNIT: &str = "ModemManager.service";
 const MODEMMANAGER_TIMEOUT: &str = "10s";
 const MODEMMANAGER_FAILURE_MODE: &str = "terminate";
+const IRQBALANCE_UNIT: &str = "irqbalance.service";
+const IRQBALANCE_BIN: &str = "/usr/sbin/irqbalance";
+const IRQBALANCE_BANNED_MODULES: &[&str] = &[
+    "intel-lpss",
+    "i2c_designware",
+    "i801_smbus",
+    "acpi",
+    "INTC",
+    "INT34",
+];
 const GETTY_TEMPLATE_UNIT: &str = "getty@.service";
 const GETTY_TTY9_UNIT: &str = "getty@tty9.service";
 const KMSCON_TEMPLATE_UNIT: &str = "kmsconvt@.service";
+const KMSCON_TTY2_UNIT: &str = "kmsconvt@tty2.service";
 const KMSCON_TTY3_UNIT: &str = "kmsconvt@tty3.service";
 const KMSCON_TTY9_UNIT: &str = "kmsconvt@tty9.service";
+const KMSCON_TTY10_UNIT: &str = "kmsconvt@tty10.service";
 const BARELAND_VT3_UNIT: &str = "bareland-vt3.service";
+const GAMESCOPE_VT10_UNIT: &str = "gamescope-vt10.service";
 const DEFAULT_SYSTEM_BARELAND_BIN: &str = "/usr/local/bin/bareland";
+const DEFAULT_BARELAND_VT3_BIN: &str = "/usr/local/bin/bareland-vt3";
+const DEFAULT_GAMESCOPE_BIN: &str = "/usr/bin/gamescope";
+const DEFAULT_STEAM_BIN: &str = "/usr/bin/steam";
+const DEFAULT_GAMESCOPE_VT10_BIN: &str = "/usr/local/bin/gamescope-vt10";
+const DEFAULT_STEAMOS_SESSION_SELECT_BIN: &str = "/usr/local/bin/steamos-session-select";
 const DEFAULT_VT_ISSUE_DIR: &str = "/etc/bareland-vt";
+const DEFAULT_ZRAM_GENERATOR_BIN: &str = "/usr/lib/systemd/system-generators/zram-generator";
+const ZRAM_GENERATOR_CONF: &str = "zram-generator.conf";
+const DESKTOP_INPUT_PRIORITY_DROPINS: &[(&str, &str)] = &[
+    (
+        "org.gnome.Shell@.service.d",
+        "CPUWeight=500\nIOWeight=500\nMemoryLow=512M\n",
+    ),
+    (
+        "lnxmac.service.d",
+        "CPUWeight=500\nIOWeight=500\nMemoryLow=32M\n",
+    ),
+    (
+        "nippled.service.d",
+        "CPUWeight=500\nIOWeight=500\nMemoryLow=32M\n",
+    ),
+];
 
 const VT_PLACEHOLDER_SLOTS: &[(u8, &str, &str, &str)] = &[
     (
@@ -70,10 +107,18 @@ const VT_PLACEHOLDER_SLOTS: &[(u8, &str, &str, &str)] = &[
 #[derive(Debug)]
 pub struct Systemd {
     systemd_etc_dir: PathBuf,
+    local_bin_dir: PathBuf,
+    system_bin_dir: PathBuf,
     systemctl_bin: PathBuf,
     bareland_bin: PathBuf,
     system_bareland_bin: PathBuf,
+    bareland_vt3_bin: PathBuf,
+    gamescope_bin: PathBuf,
+    steam_bin: PathBuf,
+    gamescope_vt10_bin: PathBuf,
+    steamos_session_select_bin: PathBuf,
     vt_issue_dir: PathBuf,
+    zram_generator_bin: PathBuf,
     user: String,
     home_dir: PathBuf,
     uid: u32,
@@ -95,11 +140,19 @@ impl Systemd {
         let uid = current_uid(&home_dir);
         let bareland_bin = home_dir.join(".local/bin/bareland");
         Self {
+            local_bin_dir: home_dir.join(".local/bin"),
+            system_bin_dir: PathBuf::from("/usr/local/bin"),
             systemd_etc_dir: PathBuf::from(DEFAULT_SYSTEMD_ETC),
             systemctl_bin: PathBuf::from("systemctl"),
             bareland_bin,
             system_bareland_bin: PathBuf::from(DEFAULT_SYSTEM_BARELAND_BIN),
+            bareland_vt3_bin: PathBuf::from(DEFAULT_BARELAND_VT3_BIN),
+            gamescope_bin: PathBuf::from(DEFAULT_GAMESCOPE_BIN),
+            steam_bin: PathBuf::from(DEFAULT_STEAM_BIN),
+            gamescope_vt10_bin: PathBuf::from(DEFAULT_GAMESCOPE_VT10_BIN),
+            steamos_session_select_bin: PathBuf::from(DEFAULT_STEAMOS_SESSION_SELECT_BIN),
             vt_issue_dir: PathBuf::from(DEFAULT_VT_ISSUE_DIR),
+            zram_generator_bin: PathBuf::from(DEFAULT_ZRAM_GENERATOR_BIN),
             user,
             home_dir,
             uid,
@@ -117,7 +170,15 @@ impl Systemd {
         Self {
             bareland_bin: etc.join("no-bareland-bin"),
             system_bareland_bin: etc.join("usr-local-bin/bareland"),
+            bareland_vt3_bin: etc.join("usr-local-bin/bareland-vt3"),
+            gamescope_bin: etc.join("no-gamescope-bin"),
+            steam_bin: etc.join("no-steam-bin"),
+            gamescope_vt10_bin: etc.join("usr-local-bin/gamescope-vt10"),
+            steamos_session_select_bin: etc.join("usr-local-bin/steamos-session-select"),
             vt_issue_dir: etc.join("bareland-vt"),
+            zram_generator_bin: etc.join("no-zram-generator"),
+            local_bin_dir: etc.join("local-bin"),
+            system_bin_dir: etc.join("usr-local-bin"),
             systemd_etc_dir: etc,
             systemctl_bin: systemctl_bin.into(),
             user: "testuser".into(),
@@ -142,6 +203,52 @@ impl Systemd {
         self
     }
 
+    /// Configures test gamescope and steam binary paths for `vt10-gamescope` tests.
+    pub fn with_gamescope_env(
+        mut self,
+        gamescope_bin: impl Into<PathBuf>,
+        steam_bin: impl Into<PathBuf>,
+        user: impl Into<String>,
+        home_dir: impl Into<PathBuf>,
+        uid: u32,
+    ) -> Self {
+        self.gamescope_bin = gamescope_bin.into();
+        self.steam_bin = steam_bin.into();
+        self.user = user.into();
+        self.home_dir = home_dir.into();
+        self.uid = uid;
+        self
+    }
+
+    /// Configures a test `zram-generator` binary path for `zram-16g` tests.
+    pub fn with_zram_generator(mut self, bin: impl Into<PathBuf>) -> Self {
+        self.zram_generator_bin = bin.into();
+        self
+    }
+
+    /// Path to `/etc/systemd/zram-generator.conf`.
+    pub fn zram_generator_conf(&self) -> PathBuf {
+        self.systemd_etc_dir.join(ZRAM_GENERATOR_CONF)
+    }
+
+    /// Expected contents of `/etc/systemd/zram-generator.conf` for `zram-16g`.
+    pub fn zram_generator_conf_contents(&self) -> String {
+        format!("{CONF_HEADER}\n[zram0]\nzram-size = min(ram / 2, 16384)\n")
+    }
+
+    /// Path to a user service drop-in under `/etc/systemd/user/<unit_dir>/99-lnxmaster.conf`.
+    pub fn desktop_input_priority_dropin(&self, unit_dir: &str) -> PathBuf {
+        self.systemd_etc_dir
+            .join("user")
+            .join(unit_dir)
+            .join(DROPIN_NAME)
+    }
+
+    /// Expected contents of a `desktop-input-priority` user service drop-in.
+    pub fn desktop_input_priority_contents(&self, body: &str) -> String {
+        format!("{CONF_HEADER}\n[Service]\n{body}")
+    }
+
     pub fn system_conf_dropin(&self) -> PathBuf {
         self.systemd_etc_dir.join("system.conf.d").join(DROPIN_NAME)
     }
@@ -153,12 +260,48 @@ impl Systemd {
             .join(DROPIN_NAME)
     }
 
+    pub fn irqbalance_dropin(&self) -> PathBuf {
+        self.systemd_etc_dir
+            .join("system")
+            .join("irqbalance.service.d")
+            .join(DROPIN_NAME)
+    }
+
+    pub fn irqbalance_dropin_contents(&self) -> String {
+        let mut ban_args = String::new();
+        for module in IRQBALANCE_BANNED_MODULES {
+            ban_args.push_str(" --banmod=");
+            ban_args.push_str(module);
+        }
+        format!(
+            "{CONF_HEADER}\n[Service]\nExecStart=\nExecStart={IRQBALANCE_BIN} $IRQBALANCE_ARGS{ban_args}\n"
+        )
+    }
+
     pub fn bareland_vt3_unit_path(&self) -> PathBuf {
         self.systemd_etc_dir.join("system").join(BARELAND_VT3_UNIT)
     }
 
     pub fn system_bareland_bin(&self) -> &Path {
         &self.system_bareland_bin
+    }
+
+    pub fn bareland_vt3_bin(&self) -> &Path {
+        &self.bareland_vt3_bin
+    }
+
+    pub fn gamescope_vt10_unit_path(&self) -> PathBuf {
+        self.systemd_etc_dir
+            .join("system")
+            .join(GAMESCOPE_VT10_UNIT)
+    }
+
+    pub fn gamescope_vt10_bin(&self) -> &Path {
+        &self.gamescope_vt10_bin
+    }
+
+    pub fn steamos_session_select_bin(&self) -> &Path {
+        &self.steamos_session_select_bin
     }
 
     pub fn vt_issue_path(&self, vt: u8) -> PathBuf {
@@ -193,6 +336,9 @@ impl Systemd {
     }
 
     pub fn bareland_vt3_unit_contents(&self) -> String {
+        // Keep XDG_SESSION_TYPE=tty in the unit so pam_systemd registers a TTY session in logind.
+        // If a pre-login unit registers Type=wayland, GDM treats it as an existing graphical
+        // session for the user and switches to it instead of starting GNOME on vt2.
         format!(
             "{CONF_HEADER}\n\
 [Unit]\n\
@@ -216,11 +362,11 @@ UtmpMode=user\n\
 Environment=HOME={home}\n\
 Environment=PATH={home}/.local/bin:{home}/bin:/usr/local/bin:/usr/bin:/bin\n\
 Environment=XDG_RUNTIME_DIR=/run/user/{uid}\n\
-Environment=XDG_SESSION_TYPE=wayland\n\
+Environment=XDG_SESSION_TYPE=tty\n\
 Environment=XDG_CURRENT_DESKTOP=bareland\n\
 Environment=XDG_SESSION_DESKTOP=bareland\n\
 Environment=BARELAND_XKB_LAYOUT=fi\n\
-ExecStart={bin} --backend udev --autostart\n\
+ExecStart={launcher}\n\
 Restart=on-failure\n\
 RestartSec=2\n\
 \n\
@@ -229,7 +375,161 @@ WantedBy=multi-user.target\n",
             user = self.user,
             home = self.home_dir.display(),
             uid = self.uid,
+            launcher = self.bareland_vt3_bin.display(),
+        )
+    }
+
+    pub fn bareland_vt3_script_contents(&self) -> String {
+        format!(
+            "#!/bin/sh\n\
+{CONF_HEADER}\n\
+set -eu\n\
+\n\
+# Keep logind session Type=tty (set by the unit) so GDM starts GNOME on vt2,\n\
+# while advertising Wayland to bareland and its child applications.\n\
+export XDG_SESSION_TYPE=wayland\n\
+unset DISPLAY WAYLAND_DISPLAY\n\
+\n\
+ACTIVE_VT_FILE=\"/sys/class/tty/tty0/active\"\n\
+\n\
+printf '\\033[2J\\033[H\\n  VT3  |  bareland HMI Wayland Compositor\\n  Standby (not started). Switch to VT3 (Ctrl+Alt+F3) to start.\\n' > /dev/tty3 2>/dev/null || true\n\
+\n\
+while [ \"$(cat \"$ACTIVE_VT_FILE\" 2>/dev/null || true)\" != \"tty3\" ]; do\n\
+    sleep 0.5\n\
+done\n\
+\n\
+# Give systemd-logind a moment to finish seat0 DRM master handoff to tty3.\n\
+sleep 0.2\n\
+exec {bin} --backend udev --autostart\n",
             bin = self.system_bareland_bin.display(),
+        )
+    }
+
+    pub fn gamescope_vt10_unit_contents(&self) -> String {
+        // Keep XDG_SESSION_TYPE=tty in the unit so pam_systemd registers a TTY session in logind.
+        // If this pre-login unit registers Type=wayland, GDM treats vt10 as the user's existing
+        // graphical session and switches to Steam Deck instead of starting GNOME on vt2.
+        format!(
+            "{CONF_HEADER}\n\
+[Unit]\n\
+Description=Steam Deck Game Mode (gamescope) on tty10\n\
+After=systemd-user-sessions.service plymouth-quit-wait.service\n\
+Conflicts=getty@tty10.service kmsconvt@tty10.service\n\
+\n\
+[Service]\n\
+Type=simple\n\
+User={user}\n\
+PAMName=login\n\
+TTYPath=/dev/tty10\n\
+TTYReset=yes\n\
+TTYVHangup=yes\n\
+TTYVTDisallocate=yes\n\
+StandardInput=tty\n\
+StandardOutput=journal\n\
+StandardError=journal\n\
+UtmpIdentifier=tty10\n\
+UtmpMode=user\n\
+Environment=HOME={home}\n\
+Environment=PATH={home}/.local/bin:{home}/bin:/usr/local/bin:/usr/bin:/bin\n\
+Environment=XDG_RUNTIME_DIR=/run/user/{uid}\n\
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus\n\
+Environment=XDG_SESSION_TYPE=tty\n\
+Environment=XDG_CURRENT_DESKTOP=gamescope\n\
+Environment=XDG_SESSION_DESKTOP=gamescope\n\
+Environment=XKB_DEFAULT_LAYOUT=fi\n\
+Environment=STEAM_MULTIPLE_XWAYLANDS=1\n\
+Environment=ENABLE_GAMESCOPE_WSI=1\n\
+ExecStart={bin}\n\
+TimeoutStopSec=15s\n\
+Restart=always\n\
+RestartSec=2\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n",
+            user = self.user,
+            home = self.home_dir.display(),
+            uid = self.uid,
+            bin = self.gamescope_vt10_bin.display(),
+        )
+    }
+
+    pub fn gamescope_vt10_script_contents(&self) -> String {
+        format!(
+            "#!/bin/sh\n\
+{CONF_HEADER}\n\
+set -eu\n\
+\n\
+# Keep logind session Type=tty (set by the unit) so GDM starts GNOME on vt2,\n\
+# while advertising Wayland inside gamescope and Steam.\n\
+export XDG_SESSION_TYPE=wayland\n\
+# Ensure gamescope takes DRM/KMS directly on tty10 rather than nesting under GNOME.\n\
+unset DISPLAY WAYLAND_DISPLAY\n\
+\n\
+ACTIVE_VT_FILE=\"/sys/class/tty/tty0/active\"\n\
+\n\
+printf '\\033[2J\\033[H\\n  VT10  |  Steam Deck Game Mode (gamescope)\\n  Standby (Steam not running). Switch to VT10 (Ctrl+Alt+F10) to start.\\n' > /dev/tty10 2>/dev/null || true\n\
+\n\
+while [ \"$(cat \"$ACTIVE_VT_FILE\" 2>/dev/null || true)\" != \"tty10\" ]; do\n\
+    sleep 0.5\n\
+done\n\
+\n\
+# Give systemd-logind a moment to finish seat0 DRM master handoff to tty10.\n\
+sleep 0.2\n\
+printf '\\033[2J\\033[H\\n  VT10  |  Starting Steam Deck Game Mode (gamescope)...\\n  Ctrl+Alt+F2 returns to GNOME anytime. Power -> Switch to Desktop exits Steam.\\n' > /dev/tty10 2>/dev/null || true\n\
+\n\
+OUT_W=1920\n\
+OUT_H=1080\n\
+MODE=\"$(head -n 1 /sys/class/drm/card*-eDP-*/modes 2>/dev/null || head -n 1 /sys/class/drm/card*-*/modes 2>/dev/null || true)\"\n\
+case \"$MODE\" in\n\
+    *x*)\n\
+        OUT_W=\"${{MODE%%x*}}\"\n\
+        OUT_H=\"${{MODE#*x}}\"\n\
+        OUT_H=\"${{OUT_H%%[^0-9]*}}\"\n\
+        ;;\n\
+esac\n\
+\n\
+# Use crisp 2x integer scaling on HiDPI panels (>= 2560px wide) for readable GamepadUI and higher FPS.\n\
+if [ \"$OUT_W\" -ge 2560 ]; then\n\
+    GAME_W=$((OUT_W / 2))\n\
+    GAME_H=$((OUT_H / 2))\n\
+else\n\
+    GAME_W=\"$OUT_W\"\n\
+    GAME_H=\"$OUT_H\"\n\
+fi\n\
+\n\
+set +e\n\
+{gamescope} \\\n\
+    --backend drm \\\n\
+    -e \\\n\
+    -f \\\n\
+    -W \"$OUT_W\" -H \"$OUT_H\" \\\n\
+    -w \"$GAME_W\" -h \"$GAME_H\" \\\n\
+    --adaptive-sync \\\n\
+    --xwayland-count 2 \\\n\
+    -- {steam} -gamepadui -steamos3 -steampal -steamdeck\n\
+RC=$?\n\
+set -e\n\
+\n\
+if [ \"$(cat \"$ACTIVE_VT_FILE\" 2>/dev/null || true)\" = \"tty10\" ]; then\n\
+    if [ \"$RC\" -eq 0 ]; then\n\
+        busctl call org.freedesktop.login1 /org/freedesktop/login1/seat/seat0 org.freedesktop.login1.Seat SwitchTo u 2 >/dev/null 2>&1 || true\n\
+    else\n\
+        printf '\\n  gamescope exited with status %d.\\n  Logs: journalctl -u gamescope-vt10 -b\\n  Press Ctrl+Alt+F2 for GNOME, retrying in 5s...\\n' \"$RC\" > /dev/tty10 2>/dev/null || true\n\
+        sleep 5\n\
+    fi\n\
+fi\n",
+            gamescope = self.gamescope_bin.display(),
+            steam = self.steam_bin.display(),
+        )
+    }
+
+    pub fn steamos_session_select_contents(&self) -> String {
+        format!(
+            "#!/bin/sh\n\
+{CONF_HEADER}\n\
+# Invoked by Steam Deck Game Mode 'Switch to Desktop' on non-SteamOS Linux.\n\
+exec {} -shutdown\n",
+            self.steam_bin.display(),
         )
     }
 
@@ -304,6 +604,30 @@ WantedBy=multi-user.target\n",
         }
     }
 
+    fn apply_vt2_gnome_no_kmscon(&self) -> Result<()> {
+        // Disable without --now so running lnxmaster from inside kmsconvt@tty2 does not kill
+        // itself mid-apply; masking ensures autovt@tty2 never spawns kmscon on GDM's GNOME VT.
+        if !self.allow_sudo {
+            let _ = self.run_systemctl(&["disable", KMSCON_TTY2_UNIT]);
+            return self.run_systemctl(&["mask", KMSCON_TTY2_UNIT]);
+        }
+
+        let script = "\"$1\" disable kmsconvt@tty2.service >/dev/null 2>&1 || true; \"$1\" mask kmsconvt@tty2.service";
+        let status = Command::new("sudo")
+            .args(["--", "sh", "-c", script, "_"])
+            .arg(&self.systemctl_bin)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| Error(format!("failed to mask kmsconvt@tty2 via sudo: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
+
     fn apply_vt9_raw_getty(&self) -> Result<()> {
         let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
         if !self.allow_sudo {
@@ -343,7 +667,12 @@ WantedBy=multi-user.target\n",
             .system_bareland_bin
             .parent()
             .ok_or_else(|| Error("invalid system bareland bin path".into()))?;
+        let launcher_dir = self
+            .bareland_vt3_bin
+            .parent()
+            .ok_or_else(|| Error("invalid bareland-vt3 bin path".into()))?;
         let contents = self.bareland_vt3_unit_contents();
+        let launcher_contents = self.bareland_vt3_script_contents();
         let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
 
         if !self.allow_sudo {
@@ -356,6 +685,20 @@ WantedBy=multi-user.target\n",
                     self.system_bareland_bin.display()
                 ))
             })?;
+            write_file_direct(launcher_dir, &self.bareland_vt3_bin, &launcher_contents).map_err(
+                |err| {
+                    Error(format!(
+                        "failed to write {}: {err}",
+                        self.bareland_vt3_bin.display()
+                    ))
+                },
+            )?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ =
+                    fs::set_permissions(&self.bareland_vt3_bin, fs::Permissions::from_mode(0o755));
+            }
             write_file_direct(unit_dir, &unit_path, &contents)
                 .map_err(|err| Error(format!("failed to write {}: {err}", unit_path.display())))?;
             if has_kmscon {
@@ -367,15 +710,20 @@ WantedBy=multi-user.target\n",
             return self.run_systemctl(&["restart", BARELAND_VT3_UNIT]);
         }
 
-        // Install bareland into /usr/local/bin with clean bin_t SELinux context so systemd
-        // (init_t) can execute it without 203/EXEC denials.
+        // Install bareland and its on-demand standby launcher into /usr/local/bin with clean
+        // bin_t SELinux context so systemd (init_t) can execute them without 203/EXEC denials.
         let mask_clause = if has_kmscon {
             "(\"$4\" disable --now kmsconvt@tty3.service >/dev/null 2>&1 || true) && \"$4\" mask kmsconvt@tty3.service && "
         } else {
             ""
         };
         let script = format!(
-            "umask 022 && mkdir -p -- \"$1\" \"$5\" && install -m 0755 -- \"$6\" \"$7\" && (command -v restorecon >/dev/null 2>&1 && restorecon -F -- \"$7\" || true) && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && {mask_clause}\"$4\" daemon-reload && \"$4\" enable bareland-vt3.service && \"$4\" restart bareland-vt3.service"
+            "set -eu; umask 022; mkdir -p -- \"$1\" \"$5\" \"$8\"; \
+install -m 0755 -- \"$6\" \"$7\"; \
+tmp_l=$(mktemp \"$9.XXXXXX\"); printf '%s' \"${{10}}\" > \"$tmp_l\"; chmod 0755 \"$tmp_l\"; mv -- \"$tmp_l\" \"$9\"; \
+(command -v restorecon >/dev/null 2>&1 && restorecon -F -- \"$7\" \"$9\" || true); \
+tmp=$(mktemp \"$2.XXXXXX\"); printf '%s' \"$3\" > \"$tmp\"; chmod 0644 \"$tmp\"; mv -- \"$tmp\" \"$2\"; \
+{mask_clause}\"$4\" daemon-reload && \"$4\" enable bareland-vt3.service && \"$4\" restart bareland-vt3.service"
         );
         let status = Command::new("sudo")
             .args(["--", "sh", "-c", &script, "_"])
@@ -386,11 +734,116 @@ WantedBy=multi-user.target\n",
             .arg(bin_dir)
             .arg(&self.bareland_bin)
             .arg(&self.system_bareland_bin)
+            .arg(launcher_dir)
+            .arg(&self.bareland_vt3_bin)
+            .arg(&launcher_contents)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .status()
             .map_err(|err| Error(format!("failed to configure vt3 bareland via sudo: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
+
+    fn apply_vt10_gamescope(&self) -> Result<()> {
+        let unit_path = self.gamescope_vt10_unit_path();
+        let unit_dir = unit_path
+            .parent()
+            .ok_or_else(|| Error(format!("invalid unit path: {}", unit_path.display())))?;
+        let launcher_dir = self
+            .gamescope_vt10_bin
+            .parent()
+            .ok_or_else(|| Error("invalid gamescope-vt10 bin path".into()))?;
+        let select_dir = self
+            .steamos_session_select_bin
+            .parent()
+            .ok_or_else(|| Error("invalid steamos-session-select bin path".into()))?;
+        let unit_contents = self.gamescope_vt10_unit_contents();
+        let launcher_contents = self.gamescope_vt10_script_contents();
+        let select_contents = self.steamos_session_select_contents();
+        let has_kmscon = self.unit_installed(KMSCON_TEMPLATE_UNIT);
+
+        if !self.allow_sudo {
+            write_file_direct(launcher_dir, &self.gamescope_vt10_bin, &launcher_contents).map_err(
+                |err| {
+                    Error(format!(
+                        "failed to write {}: {err}",
+                        self.gamescope_vt10_bin.display()
+                    ))
+                },
+            )?;
+            write_file_direct(
+                select_dir,
+                &self.steamos_session_select_bin,
+                &select_contents,
+            )
+            .map_err(|err| {
+                Error(format!(
+                    "failed to write {}: {err}",
+                    self.steamos_session_select_bin.display()
+                ))
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(
+                    &self.gamescope_vt10_bin,
+                    fs::Permissions::from_mode(0o755),
+                );
+                let _ = fs::set_permissions(
+                    &self.steamos_session_select_bin,
+                    fs::Permissions::from_mode(0o755),
+                );
+            }
+            write_file_direct(unit_dir, &unit_path, &unit_contents)
+                .map_err(|err| Error(format!("failed to write {}: {err}", unit_path.display())))?;
+            if has_kmscon {
+                let _ = self.run_systemctl(&["disable", "--now", KMSCON_TTY10_UNIT]);
+                self.run_systemctl(&["mask", KMSCON_TTY10_UNIT])?;
+            }
+            self.daemon_reload()?;
+            self.run_systemctl(&["enable", GAMESCOPE_VT10_UNIT])?;
+            return self.run_systemctl(&["restart", GAMESCOPE_VT10_UNIT]);
+        }
+
+        let mask_clause = if has_kmscon {
+            "(\"$4\" disable --now kmsconvt@tty10.service >/dev/null 2>&1 || true) && \"$4\" mask kmsconvt@tty10.service && "
+        } else {
+            ""
+        };
+        let script = format!(
+            "set -eu; umask 022; mkdir -p -- \"$1\" \"$5\" \"$8\"; \
+tmp_l=$(mktemp \"$6.XXXXXX\"); printf '%s' \"$7\" > \"$tmp_l\"; chmod 0755 \"$tmp_l\"; mv -- \"$tmp_l\" \"$6\"; \
+tmp_s=$(mktemp \"$9.XXXXXX\"); printf '%s' \"${{10}}\" > \"$tmp_s\"; chmod 0755 \"$tmp_s\"; mv -- \"$tmp_s\" \"$9\"; \
+(command -v restorecon >/dev/null 2>&1 && restorecon -F -- \"$6\" \"$9\" || true); \
+tmp_u=$(mktemp \"$2.XXXXXX\"); printf '%s' \"$3\" > \"$tmp_u\"; chmod 0644 \"$tmp_u\"; mv -- \"$tmp_u\" \"$2\"; \
+{mask_clause}\"$4\" daemon-reload && \"$4\" enable gamescope-vt10.service && \"$4\" restart gamescope-vt10.service"
+        );
+        let status = Command::new("sudo")
+            .args(["--", "sh", "-c", &script, "_"])
+            .arg(unit_dir)
+            .arg(&unit_path)
+            .arg(&unit_contents)
+            .arg(&self.systemctl_bin)
+            .arg(launcher_dir)
+            .arg(&self.gamescope_vt10_bin)
+            .arg(&launcher_contents)
+            .arg(select_dir)
+            .arg(&self.steamos_session_select_bin)
+            .arg(&select_contents)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| {
+                Error(format!(
+                    "failed to configure vt10 gamescope via sudo: {err}"
+                ))
+            })?;
         if status.success() {
             Ok(())
         } else {
@@ -516,12 +969,51 @@ WantedBy=multi-user.target\n",
         }
     }
 
+    fn write_dropin_reload_and_try_restart(
+        &self,
+        path: &Path,
+        contents: &str,
+        unit: &str,
+    ) -> Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| Error(format!("invalid drop-in path: {}", path.display())))?;
+
+        match write_file_direct(dir, path, contents) {
+            Ok(()) => {
+                self.daemon_reload()?;
+                self.run_systemctl(&["try-restart", unit])
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
+                self.write_reload_and_try_restart_with_sudo(dir, path, contents, unit)
+            }
+            Err(err) => Err(Error(format!("failed to write {}: {err}", path.display()))),
+        }
+    }
+
     fn remove_dropin_and_reload(&self, path: &Path) -> Result<()> {
         match fs::remove_file(path) {
             Ok(()) => self.daemon_reload(),
             Err(err) if err.kind() == ErrorKind::NotFound => self.daemon_reload(),
             Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
                 self.remove_and_reload_with_sudo(path)
+            }
+            Err(err) => Err(Error(format!("failed to remove {}: {err}", path.display()))),
+        }
+    }
+
+    fn remove_dropin_reload_and_try_restart(&self, path: &Path, unit: &str) -> Result<()> {
+        match fs::remove_file(path) {
+            Ok(()) => {
+                self.daemon_reload()?;
+                self.run_systemctl(&["try-restart", unit])
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                self.daemon_reload()?;
+                self.run_systemctl(&["try-restart", unit])
+            }
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
+                self.remove_reload_and_try_restart_with_sudo(path, unit)
             }
             Err(err) => Err(Error(format!("failed to remove {}: {err}", path.display()))),
         }
@@ -616,6 +1108,68 @@ WantedBy=multi-user.target\n",
             Err(Error(format!("sudo exited with {status}")))
         }
     }
+
+    fn write_reload_and_try_restart_with_sudo(
+        &self,
+        dir: &Path,
+        path: &Path,
+        contents: &str,
+        unit: &str,
+    ) -> Result<()> {
+        let status = Command::new("sudo")
+            .args([
+                "--",
+                "sh",
+                "-c",
+                "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" daemon-reload && \"$4\" try-restart -- \"$5\"",
+                "_",
+            ])
+            .arg(dir)
+            .arg(path)
+            .arg(contents)
+            .arg(&self.systemctl_bin)
+            .arg(unit)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| {
+                if err.kind() == ErrorKind::NotFound {
+                    Error("sudo command not found (run as root to update systemd config)".into())
+                } else {
+                    Error(format!("failed to run sudo: {err}"))
+                }
+            })?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
+
+    fn remove_reload_and_try_restart_with_sudo(&self, path: &Path, unit: &str) -> Result<()> {
+        let status = Command::new("sudo")
+            .args([
+                "--",
+                "sh",
+                "-c",
+                "rm -f -- \"$1\" && \"$2\" daemon-reload && \"$2\" try-restart -- \"$3\"",
+                "_",
+            ])
+            .arg(path)
+            .arg(&self.systemctl_bin)
+            .arg(unit)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| Error(format!("failed to run sudo: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo exited with {status}")))
+        }
+    }
 }
 
 impl Prefs for Systemd {
@@ -626,8 +1180,22 @@ impl Prefs for Systemd {
         if !self.is_installed() {
             return Some("systemd not installed".into());
         }
-        if key == "modemmanager-fast-stop" && !self.unit_installed(MODEMMANAGER_UNIT) {
+        if key == "modemsquasher" && !self.modemsquasher_source().is_file() {
+            return Some("modemsquasher not installed".into());
+        }
+        if key == "bestlinkd-shaper" && !self.bestlinkd_source().is_file() {
+            return Some("bestlinkd not installed".into());
+        }
+        if matches!(key, "modemmanager-fast-stop" | "modemsquasher")
+            && !self.unit_installed(MODEMMANAGER_UNIT)
+        {
             return Some("ModemManager not installed".into());
+        }
+        if key == "irqbalance-ban-ioapic-level" && !self.unit_installed(IRQBALANCE_UNIT) {
+            return Some("irqbalance.service not installed".into());
+        }
+        if key == "vt2-gnome-no-kmscon" && !self.unit_installed(KMSCON_TEMPLATE_UNIT) {
+            return Some("kmsconvt@.service not installed".into());
         }
         if key == "vt9-raw-getty" && !self.unit_installed(GETTY_TEMPLATE_UNIT) {
             return Some("getty@.service not installed".into());
@@ -635,8 +1203,19 @@ impl Prefs for Systemd {
         if key == "vt3-bareland" && !self.bareland_bin.is_file() {
             return Some("bareland not installed".into());
         }
+        if key == "vt10-gamescope" {
+            if !self.gamescope_bin.is_file() {
+                return Some("gamescope not installed".into());
+            }
+            if !self.steam_bin.is_file() {
+                return Some("steam not installed".into());
+            }
+        }
         if key == "vt-placeholders" && !self.unit_installed(GETTY_TEMPLATE_UNIT) {
             return Some("getty@.service not installed".into());
+        }
+        if key == "zram-16g" && !self.zram_generator_bin.exists() {
+            return Some("zram-generator not installed".into());
         }
         None
     }
@@ -662,6 +1241,18 @@ impl Prefs for Systemd {
                     && mode.as_deref() == Some(MODEMMANAGER_FAILURE_MODE);
                 Ok(Some(Value::Bool(active)))
             }
+            "irqbalance-ban-ioapic-level" => {
+                let file_ok = read_optional_file(&self.irqbalance_dropin())?
+                    == self.irqbalance_dropin_contents();
+                let exec_start = self
+                    .show_property(Some(IRQBALANCE_UNIT), "ExecStart")?
+                    .unwrap_or_default();
+                let unit_ok = IRQBALANCE_BANNED_MODULES
+                    .iter()
+                    .all(|m| exec_start.contains(&format!("--banmod={m}")));
+                Ok(Some(Value::Bool(file_ok && unit_ok)))
+            }
+            "vt2-gnome-no-kmscon" => Ok(Some(Value::Bool(self.is_unit_masked(KMSCON_TTY2_UNIT)))),
             "vt9-raw-getty" => {
                 let getty_enabled =
                     self.is_enabled_state(GETTY_TTY9_UNIT).as_deref() == Some("enabled");
@@ -669,17 +1260,36 @@ impl Prefs for Systemd {
                     || self.is_unit_masked(KMSCON_TTY9_UNIT);
                 Ok(Some(Value::Bool(getty_enabled && kmscon_clear)))
             }
+            "modemsquasher" => Ok(Some(Value::Bool(self.modemsquasher_ready()?))),
+            "bestlinkd-shaper" => Ok(Some(Value::Bool(self.bestlinkd_shaper_ready()?))),
             "vt3-bareland" => {
                 let unit_path = self.bareland_vt3_unit_path();
                 let expected = self.bareland_vt3_unit_contents();
                 let file_matches = read_optional_file(&unit_path)? == expected;
+                let launcher_ok = read_optional_file(&self.bareland_vt3_bin)?
+                    == self.bareland_vt3_script_contents();
                 let bin_synced = files_equal(&self.bareland_bin, &self.system_bareland_bin);
                 let enabled =
                     self.is_enabled_state(BARELAND_VT3_UNIT).as_deref() == Some("enabled");
                 let kmscon_clear = !self.unit_installed(KMSCON_TEMPLATE_UNIT)
                     || self.is_unit_masked(KMSCON_TTY3_UNIT);
                 Ok(Some(Value::Bool(
-                    file_matches && bin_synced && enabled && kmscon_clear,
+                    file_matches && launcher_ok && bin_synced && enabled && kmscon_clear,
+                )))
+            }
+            "vt10-gamescope" => {
+                let unit_ok = read_optional_file(&self.gamescope_vt10_unit_path())?
+                    == self.gamescope_vt10_unit_contents();
+                let launcher_ok = read_optional_file(&self.gamescope_vt10_bin)?
+                    == self.gamescope_vt10_script_contents();
+                let select_ok = read_optional_file(&self.steamos_session_select_bin)?
+                    == self.steamos_session_select_contents();
+                let enabled =
+                    self.is_enabled_state(GAMESCOPE_VT10_UNIT).as_deref() == Some("enabled");
+                let kmscon_clear = !self.unit_installed(KMSCON_TEMPLATE_UNIT)
+                    || self.is_unit_masked(KMSCON_TTY10_UNIT);
+                Ok(Some(Value::Bool(
+                    unit_ok && launcher_ok && select_ok && enabled && kmscon_clear,
                 )))
             }
             "vt-placeholders" => {
@@ -694,6 +1304,22 @@ impl Prefs for Systemd {
                     let dropin_ok = read_optional_file(&self.vt_placeholder_dropin(vt))?
                         == self.vt_placeholder_dropin_contents(vt);
                     if !issue_ok || !dropin_ok {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                Ok(Some(Value::Bool(all_ok)))
+            }
+            "zram-16g" => Ok(Some(Value::Bool(
+                read_optional_file(&self.zram_generator_conf())?
+                    == self.zram_generator_conf_contents(),
+            ))),
+            "desktop-input-priority" => {
+                let mut all_ok = true;
+                for &(dir, body) in DESKTOP_INPUT_PRIORITY_DROPINS {
+                    let dropin_ok = read_optional_file(&self.desktop_input_priority_dropin(dir))?
+                        == self.desktop_input_priority_contents(body);
+                    if !dropin_ok {
                         all_ok = false;
                         break;
                     }
@@ -733,14 +1359,53 @@ impl Prefs for Systemd {
                 let path = self.modemmanager_dropin();
                 self.remove_dropin_and_reload(&path)?;
             }
+            ("irqbalance-ban-ioapic-level", Value::Bool(true)) => {
+                let path = self.irqbalance_dropin();
+                let contents = self.irqbalance_dropin_contents();
+                self.write_dropin_reload_and_try_restart(&path, &contents, IRQBALANCE_UNIT)?;
+            }
+            ("irqbalance-ban-ioapic-level", Value::Bool(false)) => {
+                let path = self.irqbalance_dropin();
+                self.remove_dropin_reload_and_try_restart(&path, IRQBALANCE_UNIT)?;
+            }
+            ("vt2-gnome-no-kmscon", Value::Bool(true)) => {
+                self.apply_vt2_gnome_no_kmscon()?;
+            }
             ("vt9-raw-getty", Value::Bool(true)) => {
                 self.apply_vt9_raw_getty()?;
             }
+            ("modemsquasher", Value::Bool(true)) => self.install_modemsquasher()?,
+            ("bestlinkd-shaper", Value::Bool(true)) => self.apply_bestlinkd_shaper()?,
             ("vt3-bareland", Value::Bool(true)) => {
                 self.apply_vt3_bareland()?;
             }
+            ("vt10-gamescope", Value::Bool(true)) => {
+                self.apply_vt10_gamescope()?;
+            }
             ("vt-placeholders", Value::Bool(true)) => {
                 self.apply_vt_placeholders()?;
+            }
+            ("zram-16g", Value::Bool(true)) => {
+                self.write_dropin_and_reload(
+                    &self.zram_generator_conf(),
+                    &self.zram_generator_conf_contents(),
+                )?;
+            }
+            ("zram-16g", Value::Bool(false)) => {
+                self.remove_dropin_and_reload(&self.zram_generator_conf())?;
+            }
+            ("desktop-input-priority", Value::Bool(true)) => {
+                for &(dir, body) in DESKTOP_INPUT_PRIORITY_DROPINS {
+                    self.write_dropin_and_reload(
+                        &self.desktop_input_priority_dropin(dir),
+                        &self.desktop_input_priority_contents(body),
+                    )?;
+                }
+            }
+            ("desktop-input-priority", Value::Bool(false)) => {
+                for &(dir, _) in DESKTOP_INPUT_PRIORITY_DROPINS {
+                    self.remove_dropin_and_reload(&self.desktop_input_priority_dropin(dir))?;
+                }
             }
             (other, val) => {
                 return Err(Error(format!("unsupported systemd write {other} = {val}")));
@@ -771,7 +1436,7 @@ pub fn vt_placeholder_issue(vt: u8) -> String {
         highlight_slot(vt, 5, "Windows"),
     );
     let map_line2 = format!(
-        "  {}  |  {}  |  {}  |  {}",
+        "  {}  |  {}  |  {}  |  {}  |  vt10 Steam",
         highlight_slot(vt, 6, "telemetry"),
         highlight_slot(vt, 7, "kiosk"),
         highlight_slot(vt, 8, "kmscon"),
@@ -786,7 +1451,7 @@ pub fn vt_placeholder_issue(vt: u8) -> String {
 ----------------------------------------------------------------------\n\
 {map_line1}\n\
 {map_line2}\n\
-  Switch VTs: Ctrl+Left / Ctrl+Right  or  Ctrl+Alt+F1..F9\n\
+  Switch VTs: Ctrl+Left / Ctrl+Right  or  Ctrl+Alt+F1..F10\n\
 ======================================================================\n\n"
     )
 }

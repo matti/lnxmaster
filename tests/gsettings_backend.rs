@@ -3,8 +3,8 @@
 
 use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{
-    FedoraCodecs, Firewall, Flatpak, GSettings, Groups, Prefs, Startup, Sysctl, SystemPrefs,
-    Systemd, Udev, Vconsole,
+    Display, FedoraCodecs, Firewall, Flatpak, GSettings, Groups, Modprobe, Pam, Prefs, Startup,
+    Sysctl, SystemPrefs, Systemd, Udev, Vconsole,
 };
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
@@ -45,6 +45,22 @@ fn system_backends_round_trip_and_idempotency() {
     let sysrq_path = proc_sys.join("kernel/sysrq");
     fs::create_dir_all(sysrq_path.parent().unwrap()).expect("create fake kernel proc dir");
     fs::write(&sysrq_path, "16\n").expect("seed fake sysrq value");
+    let page_cluster_path = proc_sys.join("vm/page-cluster");
+    fs::create_dir_all(page_cluster_path.parent().unwrap()).expect("create fake vm proc dir");
+    fs::write(&page_cluster_path, "3\n").expect("seed fake page-cluster value");
+    let watermark_path = proc_sys.join("vm/watermark_boost_factor");
+    fs::write(&watermark_path, "15000\n").expect("seed fake watermark_boost_factor value");
+    let swappiness_path = proc_sys.join("vm/swappiness");
+    fs::write(&swappiness_path, "60\n").expect("seed fake swappiness value");
+    let cc_path = proc_sys.join("net/ipv4/tcp_congestion_control");
+    fs::create_dir_all(cc_path.parent().unwrap()).expect("create fake net ipv4 proc dir");
+    fs::write(&cc_path, "cubic\n").expect("seed fake tcp_congestion_control value");
+    let rp_path = proc_sys.join("net/ipv4/conf/default/rp_filter");
+    fs::create_dir_all(rp_path.parent().unwrap()).expect("create fake rp_filter proc dir");
+    fs::write(&rp_path, "1\n").expect("seed fake rp_filter value");
+    let backlog_path = proc_sys.join("net/core/netdev_max_backlog");
+    fs::create_dir_all(backlog_path.parent().unwrap()).expect("create fake net core proc dir");
+    fs::write(&backlog_path, "1000\n").expect("seed fake netdev_max_backlog value");
 
     let os_release = dir.0.join("os-release");
     fs::write(&os_release, "ID=ubuntu\nVERSION_ID=\"24.04\"\n").expect("seed fake os-release");
@@ -52,6 +68,7 @@ fn system_backends_round_trip_and_idempotency() {
     let mut prefs = SystemPrefs::with_backends(
         GSettings::with_keyfile_dir(&dir.0),
         Sysctl::with_dirs(&proc_sys, &sysctl_d),
+        Modprobe::with_dirs(dir.0.join("no-sys-module"), dir.0.join("modprobe.d")),
         Systemd::with_test_env(dir.0.join("systemd"), dir.0.join("no-systemctl")),
         Vconsole::with_test_env(
             dir.0.join("vconsole.conf"),
@@ -79,6 +96,12 @@ fn system_backends_round_trip_and_idempotency() {
             vec![dir.0.join("no-apps")],
             Some(dir.0.clone()),
             Some(dir.0.join("no-schemas")),
+        ),
+        Display::with_bin(dir.0.join("no-gdbus")),
+        Pam::with_test_env(
+            dir.0.join("no-pam.d"),
+            vec![dir.0.join("no-security")],
+            dir.0.join("no-echo"),
         ),
     );
 
@@ -154,8 +177,40 @@ fn system_backends_round_trip_and_idempotency() {
         Some(Value::Uint(244))
     );
     assert_eq!(
+        prefs.read(SYSCTL_SCHEMA, "vm.page-cluster").unwrap(),
+        Some(Value::Uint(0))
+    );
+    assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "vm.watermark_boost_factor")
+            .unwrap(),
+        Some(Value::Uint(0))
+    );
+    assert_eq!(
+        prefs.read(SYSCTL_SCHEMA, "vm.swappiness").unwrap(),
+        Some(Value::Uint(10))
+    );
+    assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "net.ipv4.tcp_congestion_control")
+            .unwrap(),
+        Some(Value::Str(Cow::Borrowed("bbr")))
+    );
+    assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "net.ipv4.conf.default.rp_filter")
+            .unwrap(),
+        Some(Value::Uint(2))
+    );
+    assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "net.core.netdev_max_backlog")
+            .unwrap(),
+        Some(Value::Uint(16384))
+    );
+    assert_eq!(
         fs::read_to_string(sysctl_d.join("99-lnxmaster.conf")).unwrap(),
-        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\n"
+        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\nvm.page-cluster = 0\nvm.watermark_boost_factor = 0\nvm.swappiness = 10\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.conf.default.rp_filter = 2\nnet.core.netdev_max_backlog = 16384\n"
     );
 
     // Running again is a no-op: every applicable entry is unchanged, non-applicable entries stay skipped.

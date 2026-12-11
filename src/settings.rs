@@ -56,6 +56,8 @@ pub const FIREWALL_SCHEMA: &str = "firewall";
 pub const FLATPAK_SCHEMA: &str = "flatpak";
 pub const FEDORA_CODECS_SCHEMA: &str = "fedora-codecs";
 pub const STARTUP_SCHEMA: &str = "startup";
+pub const DISPLAY_SCHEMA: &str = "display";
+pub const PAM_SCHEMA: &str = "pam";
 
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
 const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
@@ -287,6 +289,22 @@ const fn mutter(
     }
 }
 
+const fn display(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: DISPLAY_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
 const fn wm_pref_min(
     key: &'static str,
     value: Value,
@@ -319,6 +337,22 @@ const fn startup(
     }
 }
 
+const fn pam(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: PAM_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
 use Effect::{Immediate, Reboot, RelaunchApps, Relogin};
 use Value::{Bool, Int, Str, Uint};
 
@@ -340,6 +374,9 @@ pub const SETTINGS: &[Setting] = &[
     mutter("dynamic-workspaces", Bool(false), Immediate, "Use fixed workspaces instead of dynamic workspaces"),
     wm_pref_min("num-workspaces", Int(4), Immediate, "Fixed workspaces: at least 4"),
 
+    // Display: enable Variable Refresh Rate (VRR) on VRR-capable monitors for smoother motion and lower idle power.
+    display("variable-refresh-rate", Bool(true), Immediate, "Variable Refresh Rate (VRR): enabled on supported displays"),
+
     // Startup apps: launch at login and place on dedicated workspaces (login only).
     startup("kukka", Uint(1), Relogin, "Autostart kukka on workspace 1 at login"),
     startup("telegram", Uint(2), Relogin, "Autostart Telegram on workspace 2 at login"),
@@ -348,11 +385,20 @@ pub const SETTINGS: &[Setting] = &[
     startup("shotteri", Bool(true), Relogin, "Autostart Shotteri hidden in the background for instant capture"),
     startup("workspace-extension", Bool(true), Relogin, "Install and enable GNOME Shell login workspace placement extension"),
 
-    // Kernel limits and recovery:
+    // Kernel limits, networking, and recovery:
     // - Linux default 128 inotify instances is easily exhausted by terminals, IDEs and agents.
     // - SysRq 244 enables sync, remount-ro, reboot/poweroff, and kill (REISUB) if a driver locks up.
+    // - TCP BBR handles variable-latency / noisy 5G and Wi-Fi links far better than cubic.
+    // - Loose rp_filter (2) allows multi-uplink probes bound via SO_BINDTODEVICE (e.g. bestlinkd).
+    // - Higher netdev_max_backlog prevents softnet RX packet drops on 500-800 Mbps 5G/Wi-Fi NTB bursts.
     sysctl_min("fs.inotify.max_user_instances", Uint(1024), Immediate, "Inotify instances per user: at least 1024 (Linux default 128)"),
     sysctl("kernel.sysrq", Uint(244), Immediate, "SysRq bitmask: 244 (enable emergency REISUB recovery)"),
+    sysctl("vm.page-cluster", Uint(0), Immediate, "Disable swap readahead (0 pages) for low-latency zram page-ins"),
+    sysctl("vm.watermark_boost_factor", Uint(0), Immediate, "Disable watermark boost to avoid kswapd reclaim stalls"),
+    sysctl("vm.swappiness", Uint(10), Immediate, "Keep active desktop compositor and apps in RAM (swappiness 10)"),
+    sysctl("net.ipv4.tcp_congestion_control", Str(Cow::Borrowed("bbr")), Immediate, "TCP congestion control: bbr (better latency and throughput on noisy 5G/Wi-Fi)"),
+    sysctl("net.ipv4.conf.default.rp_filter", Uint(2), Immediate, "Default reverse-path filter: 2 (loose mode for multi-uplink probing)"),
+    sysctl_min("net.core.netdev_max_backlog", Uint(16384), Immediate, "Network device RX backlog: at least 16384 (prevents softnet drops on 5G/Wi-Fi bursts)"),
 
     // Kernel module parameters (persisted to /etc/modprobe.d/99-lnxmaster.conf and applied live):
     // - macOS KVM guests read unimplemented x86 MSRs during boot; ignoring them prevents guest panics
@@ -367,18 +413,30 @@ pub const SETTINGS: &[Setting] = &[
     systemd("default-timeout-stop", Str(Cow::Borrowed("15s")), Immediate, "Systemd default stop timeout: 15s (default 45s)"),
     systemd("reboot-watchdog", Str(Cow::Borrowed("30s")), Immediate, "Systemd hardware reboot watchdog: 30s (default 10min)"),
     systemd("kexec-watchdog", Str(Cow::Borrowed("30s")), Immediate, "Systemd hardware kexec watchdog: 30s"),
+    systemd("modemsquasher", Bool(true), Immediate, "Install and enable the Foxconn WWAN recovery daemon"),
+    systemd("bestlinkd-shaper", Bool(true), Immediate, "Grant CAP_NET_ADMIN and CAKE modules for bestlinkd WWAN shaping"),
     systemd("modemmanager-fast-stop", Bool(true), Immediate, "Cap ModemManager stop timeout to 10s without abort coredump"),
+    systemd("irqbalance-ban-ioapic-level", Bool(true), Immediate, "Ban irqbalance from migrating IO-APIC level IRQs (Intel LPSS I2C, GPIO, ACPI, SMBus)"),
+    systemd("vt2-gnome-no-kmscon", Bool(true), Immediate, "Mask kmsconvt@tty2 so autovt never hijacks GDM's GNOME vt2"),
     systemd("vt9-raw-getty", Bool(true), Immediate, "Dedicate vt9 (last VT) to raw agetty text rescue shell (no kmscon or graphics)"),
     systemd("vt3-bareland", Bool(true), Immediate, "Dedicate vt3 to bareland HMI compositor (mask kmsconvt@tty3)"),
     systemd("vt-placeholders", Bool(true), Immediate, "Show VT role placeholder banners on vt4..vt9 login consoles"),
+    systemd("zram-16g", Bool(true), Reboot, "Raise zram0 swap cap to min(ram / 2, 16384) MiB (avoids 8 GiB zram saturation)"),
+    systemd("desktop-input-priority", Bool(true), Relogin, "Protect GNOME Shell, lnxmac, and nippled from swap and CPU starvation via user cgroup v2 weights"),
 
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
     // (rescue shell, SAK fallback, shutdown screen) is legible on high-DPI displays.
     vconsole("font", Str(Cow::Borrowed("latarcyrheb-sun32")), Immediate, "Virtual console font: latarcyrheb-sun32 (16x32 HiDPI fallback font)"),
 
+    // PAM: print "ok" after successful sudo fingerprint authentication so long-running silent
+    // commands give immediate feedback that the finger was accepted.
+    pam("sudo-fingerprint-ok", Bool(true), Immediate, "Print ok after successful sudo fingerprint authentication"),
+
     // User groups: keep /dev/snd/* audio device access across VT switches so WirePlumber
-    // does not tear down ALSA or flash a mic-mute OSD when returning from an unlogged-in VT.
+    // does not tear down ALSA or flash a mic-mute OSD when returning from an unlogged-in VT,
+    // and grant direct USB serial (/dev/ttyACM*, /dev/ttyUSB*) access for MCU flashing and consoles.
     user_group("audio", Bool(true), Relogin, "Add user to audio group (keep audio access across VT switches)"),
+    user_group("dialout", Bool(true), Relogin, "Add user to dialout group (USB serial / MCU flashing access)"),
 
     // Hardware power-management quirks (auto-skipped when matching hardware is absent):
     // - Intel DesignWare I2C hosting Sensel haptic touchpad can lock up with controller timed out
@@ -481,6 +539,52 @@ mod tests {
         assert_eq!(sysrq.value, Uint(244));
         assert_eq!(sysrq.matching, Match::Exact);
 
+        let bbr = SETTINGS
+            .iter()
+            .find(|s| s.schema == SYSCTL_SCHEMA && s.key == "net.ipv4.tcp_congestion_control")
+            .expect("bbr setting present");
+        assert_eq!(bbr.value, Str(Cow::Borrowed("bbr")));
+        assert_eq!(bbr.matching, Match::Exact);
+
+        let rp_filter = SETTINGS
+            .iter()
+            .find(|s| s.schema == SYSCTL_SCHEMA && s.key == "net.ipv4.conf.default.rp_filter")
+            .expect("rp_filter setting present");
+        assert_eq!(rp_filter.value, Uint(2));
+        assert_eq!(rp_filter.matching, Match::Exact);
+
+        let backlog = SETTINGS
+            .iter()
+            .find(|s| s.schema == SYSCTL_SCHEMA && s.key == "net.core.netdev_max_backlog")
+            .expect("netdev_max_backlog setting present");
+        assert_eq!(backlog.value, Uint(16384));
+        assert_eq!(backlog.matching, Match::AtLeast);
+        assert!(backlog.satisfied_by(&Uint(16384)));
+        assert!(backlog.satisfied_by(&Uint(32768)));
+        assert!(!backlog.satisfied_by(&Uint(1000)));
+
+        for (key, expected) in [
+            ("vm.page-cluster", 0),
+            ("vm.watermark_boost_factor", 0),
+            ("vm.swappiness", 10),
+        ] {
+            let s = SETTINGS
+                .iter()
+                .find(|s| s.schema == SYSCTL_SCHEMA && s.key == key)
+                .unwrap_or_else(|| panic!("{key} setting present"));
+            assert_eq!(s.value, Uint(expected));
+            assert_eq!(s.matching, Match::Exact);
+        }
+
+        for key in ["zram-16g", "desktop-input-priority"] {
+            let s = SETTINGS
+                .iter()
+                .find(|s| s.schema == SYSTEMD_SCHEMA && s.key == key)
+                .unwrap_or_else(|| panic!("{key} setting present"));
+            assert_eq!(s.value, Bool(true));
+            assert_eq!(s.matching, Match::Exact);
+        }
+
         let kvm_ignore = SETTINGS
             .iter()
             .find(|s| s.schema == MODPROBE_SCHEMA && s.key == "kvm.ignore_msrs")
@@ -520,6 +624,14 @@ mod tests {
             find(SYSTEMD_SCHEMA, "modemmanager-fast-stop").value,
             Bool(true)
         );
+        assert_eq!(
+            find(SYSTEMD_SCHEMA, "irqbalance-ban-ioapic-level").value,
+            Bool(true)
+        );
+        assert_eq!(
+            find(SYSTEMD_SCHEMA, "vt2-gnome-no-kmscon").value,
+            Bool(true)
+        );
 
         let sensel = find(UDEV_SCHEMA, "sensel-i2c-no-runtime-pm");
         assert_eq!(sensel.value, Bool(true));
@@ -528,6 +640,10 @@ mod tests {
         let vc_font = find(VCONSOLE_SCHEMA, "font");
         assert_eq!(vc_font.value, Str(Cow::Borrowed("latarcyrheb-sun32")));
         assert_eq!(vc_font.effect, Immediate);
+
+        let sudo_fp_ok = find(PAM_SCHEMA, "sudo-fingerprint-ok");
+        assert_eq!(sudo_fp_ok.value, Bool(true));
+        assert_eq!(sudo_fp_ok.effect, Immediate);
     }
 
     #[test]

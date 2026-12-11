@@ -302,6 +302,14 @@ esac
     let vt_settings = &[
         Setting {
             schema: SYSTEMD_SCHEMA,
+            key: "vt2-gnome-no-kmscon",
+            value: Value::Bool(true),
+            matching: Match::Exact,
+            effect: Effect::Immediate,
+            description: "Mask kmsconvt@tty2 for GDM GNOME",
+        },
+        Setting {
+            schema: SYSTEMD_SCHEMA,
             key: "vt9-raw-getty",
             value: Value::Bool(true),
             matching: Match::Exact,
@@ -326,18 +334,19 @@ esac
         },
     ];
 
-    // Without bareland binary, vt3-bareland is skipped while vt9-raw-getty and placeholders apply.
+    // Without bareland binary, vt3-bareland is skipped while vt2/vt9/placeholders apply.
     let mut sd_no_bareland = Systemd::with_test_env(&etc_dir, &systemctl);
     let res = apply(&mut sd_no_bareland, vt_settings, Mode::DryRun);
     assert!(!res.has_failures(), "{:?}", res.entries);
     assert_eq!(res.entries[0].status, Status::WouldChange);
+    assert_eq!(res.entries[1].status, Status::WouldChange);
     assert_eq!(
-        res.entries[1].status,
+        res.entries[2].status,
         Status::Skipped("bareland not installed".into())
     );
-    assert_eq!(res.entries[2].status, Status::WouldChange);
+    assert_eq!(res.entries[3].status, Status::WouldChange);
 
-    // With bareland binary present, all three VT settings apply idempotently.
+    // With bareland binary present, all four VT settings apply idempotently.
     let mut sd = Systemd::with_test_env(&etc_dir, &systemctl).with_bareland_env(
         &bareland_bin,
         "mpa",
@@ -349,8 +358,16 @@ esac
     assert_eq!(first.entries[0].status, Status::Changed);
     assert_eq!(first.entries[1].status, Status::Changed);
     assert_eq!(first.entries[2].status, Status::Changed);
+    assert_eq!(first.entries[3].status, Status::Changed);
     assert!(sd.bareland_vt3_unit_path().is_file());
     assert!(sd.system_bareland_bin().is_file());
+    assert!(sd.bareland_vt3_bin().is_file());
+    let bareland_unit = fs::read_to_string(sd.bareland_vt3_unit_path()).unwrap();
+    assert!(bareland_unit.contains("XDG_SESSION_TYPE=tty"));
+    assert!(!bareland_unit.contains("XDG_SESSION_TYPE=wayland"));
+    let bareland_launcher = fs::read_to_string(sd.bareland_vt3_bin()).unwrap();
+    assert!(bareland_launcher.contains("export XDG_SESSION_TYPE=wayland"));
+    assert!(bareland_launcher.contains("\"tty3\""));
     assert!(sd.vt_issue_path(4).is_file());
     assert!(sd.vt_issue_path(9).is_file());
     assert!(
@@ -366,6 +383,10 @@ esac
     assert!(sd.vt_placeholder_dropin(4).is_file());
     assert!(sd.vt_placeholder_dropin(9).is_file());
     assert_eq!(
+        fs::read_link(etc_dir.join("system/kmsconvt@tty2.service")).unwrap(),
+        Path::new("/dev/null")
+    );
+    assert_eq!(
         fs::read_link(etc_dir.join("system/kmsconvt@tty9.service")).unwrap(),
         Path::new("/dev/null")
     );
@@ -379,4 +400,456 @@ esac
     assert_eq!(second.entries[0].status, Status::Unchanged);
     assert_eq!(second.entries[1].status, Status::Unchanged);
     assert_eq!(second.entries[2].status, Status::Unchanged);
+    assert_eq!(second.entries[3].status, Status::Unchanged);
+
+    // vt10-gamescope: skipped until both gamescope and steam binaries are installed.
+    let vt10_setting = &[Setting {
+        schema: SYSTEMD_SCHEMA,
+        key: "vt10-gamescope",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::Immediate,
+        description: "Dedicate vt10 to Steam Deck Game Mode",
+    }];
+    let missing = apply(&mut sd, vt10_setting, Mode::DryRun);
+    assert!(!missing.has_failures(), "{:?}", missing.entries);
+    assert_eq!(
+        missing.entries[0].status,
+        Status::Skipped("gamescope not installed".into())
+    );
+
+    let gs_bin = dir.0.join("gamescope");
+    let steam_bin = dir.0.join("steam");
+    fs::write(&gs_bin, "#!/bin/sh\n").unwrap();
+    fs::write(&steam_bin, "#!/bin/sh\n").unwrap();
+
+    let mut sd_gs = Systemd::with_test_env(&etc_dir, &systemctl).with_gamescope_env(
+        &gs_bin,
+        &steam_bin,
+        "mpa",
+        "/home/mpa",
+        1000,
+    );
+    let gs_dry = apply(&mut sd_gs, vt10_setting, Mode::DryRun);
+    assert!(!gs_dry.has_failures(), "{:?}", gs_dry.entries);
+    assert_eq!(gs_dry.entries[0].status, Status::WouldChange);
+    assert!(!sd_gs.gamescope_vt10_unit_path().exists());
+
+    let gs_first = apply(&mut sd_gs, vt10_setting, Mode::Apply);
+    assert!(!gs_first.has_failures(), "{:?}", gs_first.entries);
+    assert_eq!(gs_first.entries[0].status, Status::Changed);
+    assert!(sd_gs.gamescope_vt10_unit_path().is_file());
+    assert!(sd_gs.gamescope_vt10_bin().is_file());
+    assert!(sd_gs.steamos_session_select_bin().is_file());
+    assert_eq!(
+        fs::read_link(etc_dir.join("system/kmsconvt@tty10.service")).unwrap(),
+        Path::new("/dev/null")
+    );
+    let unit_text = fs::read_to_string(sd_gs.gamescope_vt10_unit_path()).unwrap();
+    assert!(unit_text.contains("TTYPath=/dev/tty10"));
+    assert!(unit_text.contains("XDG_SESSION_TYPE=tty"));
+    assert!(!unit_text.contains("XDG_SESSION_TYPE=wayland"));
+    assert!(unit_text.contains("XKB_DEFAULT_LAYOUT=fi"));
+    let launcher_text = fs::read_to_string(sd_gs.gamescope_vt10_bin()).unwrap();
+    assert!(launcher_text.contains("export XDG_SESSION_TYPE=wayland"));
+    assert!(launcher_text.contains("--backend drm"));
+    assert!(launcher_text.contains("-gamepadui -steamos3 -steampal -steamdeck"));
+    let select_text = fs::read_to_string(sd_gs.steamos_session_select_bin()).unwrap();
+    assert!(select_text.contains("-shutdown"));
+
+    let gs_second = apply(&mut sd_gs, vt10_setting, Mode::Apply);
+    assert!(!gs_second.has_failures(), "{:?}", gs_second.entries);
+    assert_eq!(gs_second.entries[0].status, Status::Unchanged);
+}
+
+#[test]
+fn irqbalance_ban_ioapic_level_applies_idempotently_and_skips_when_absent() {
+    let dir = TempDir::new("irqbalance");
+    let etc_dir = dir.0.join("etc-systemd");
+    let state_dir = dir.0.join("state");
+    let restarts = dir.0.join("restarts.log");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(
+        state_dir.join("irqbalance.ExecStart"),
+        "{ path=/usr/sbin/irqbalance ; argv[]=/usr/sbin/irqbalance $IRQBALANCE_ARGS }\n",
+    )
+    .unwrap();
+
+    let write_sc = |has_irqbalance: bool| -> PathBuf {
+        let sc = dir.0.join(if has_irqbalance {
+            "systemctl-with-irqb"
+        } else {
+            "systemctl-no-irqb"
+        });
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+ETC="{etc}"
+STATE="{state}"
+RESTARTS="{restarts}"
+HAS_IRQB="{has_irqb}"
+case "$1" in
+  --version)
+    echo "systemd 259"
+    ;;
+  list-unit-files)
+    if [ "$HAS_IRQB" = "1" ] && [ "${{3:-}}" = "irqbalance.service" ]; then
+      echo "irqbalance.service enabled enabled"
+      exit 0
+    fi
+    exit 1
+    ;;
+  daemon-reload)
+    conf="$ETC/system/irqbalance.service.d/99-lnxmaster.conf"
+    if [ -f "$conf" ]; then
+      exec_val=$(grep -E '^ExecStart=.+' "$conf" | tail -n 1 | cut -d= -f2-)
+      printf '{{ path=/usr/sbin/irqbalance ; argv[]=%s }}\n' "$exec_val" > "$STATE/irqbalance.ExecStart"
+    else
+      printf '{{ path=/usr/sbin/irqbalance ; argv[]=/usr/sbin/irqbalance $IRQBALANCE_ARGS }}\n' > "$STATE/irqbalance.ExecStart"
+    fi
+    ;;
+  try-restart)
+    echo "$*" >> "$RESTARTS"
+    ;;
+  show)
+    shift
+    unit=""
+    prop=""
+    for arg in "$@"; do
+      case "$arg" in
+        --property=*) prop="${{arg#--property=}}" ;;
+        --value) ;;
+        *) unit="$arg" ;;
+      esac
+    done
+    if [ "$unit" = "irqbalance.service" ] && [ "$prop" = "ExecStart" ]; then
+      cat "$STATE/irqbalance.ExecStart"
+    else
+      echo "unexpected show: $unit $prop" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "unexpected systemctl args: $*" >&2
+    exit 1
+    ;;
+esac
+"#,
+            etc = etc_dir.display(),
+            state = state_dir.display(),
+            restarts = restarts.display(),
+            has_irqb = if has_irqbalance { "1" } else { "0" },
+        );
+        fs::write(&sc, script).unwrap();
+        fs::set_permissions(&sc, fs::Permissions::from_mode(0o755)).unwrap();
+        sc
+    };
+
+    let setting = &[Setting {
+        schema: SYSTEMD_SCHEMA,
+        key: "irqbalance-ban-ioapic-level",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::Immediate,
+        description: "Ban irqbalance from migrating IO-APIC level IRQs",
+    }];
+
+    // Skipped when irqbalance.service is not installed.
+    let sc_absent = write_sc(false);
+    let mut sd_absent = Systemd::with_test_env(&etc_dir, &sc_absent);
+    let skipped = apply(&mut sd_absent, setting, Mode::Apply);
+    assert!(!skipped.has_failures(), "{:?}", skipped.entries);
+    assert_eq!(
+        skipped.entries[0].status,
+        Status::Skipped("irqbalance.service not installed".into())
+    );
+    assert!(!sd_absent.irqbalance_dropin().exists());
+
+    // Dry-run reports WouldChange without writing drop-in or restarting.
+    let sc_present = write_sc(true);
+    let mut sd = Systemd::with_test_env(&etc_dir, &sc_present);
+    let dry = apply(&mut sd, setting, Mode::DryRun);
+    assert!(!dry.has_failures(), "{:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!sd.irqbalance_dropin().exists());
+    assert!(!restarts.exists());
+
+    // First apply writes drop-in, reloads, and calls try-restart.
+    let first = apply(&mut sd, setting, Mode::Apply);
+    assert!(!first.has_failures(), "{:?}", first.entries);
+    assert_eq!(first.entries[0].status, Status::Changed);
+    let conf = fs::read_to_string(sd.irqbalance_dropin()).unwrap();
+    assert!(conf.starts_with("# Managed by lnxmaster\n[Service]\nExecStart=\n"));
+    assert!(conf.contains("--banmod=intel-lpss"));
+    assert!(conf.contains("--banmod=i2c_designware"));
+    assert!(conf.contains("--banmod=i801_smbus"));
+    assert!(conf.contains("--banmod=acpi"));
+    assert!(conf.contains("--banmod=INTC"));
+    assert!(conf.contains("--banmod=INT34"));
+    assert_eq!(
+        fs::read_to_string(&restarts).unwrap(),
+        "try-restart irqbalance.service\n"
+    );
+
+    // Second apply is a no-op (Unchanged) and does not restart again.
+    let second = apply(&mut sd, setting, Mode::Apply);
+    assert!(!second.has_failures(), "{:?}", second.entries);
+    assert_eq!(second.entries[0].status, Status::Unchanged);
+    assert_eq!(
+        fs::read_to_string(&restarts).unwrap(),
+        "try-restart irqbalance.service\n"
+    );
+
+    // Setting back to false removes the drop-in and triggers try-restart.
+    let disable = &[Setting {
+        schema: SYSTEMD_SCHEMA,
+        key: "irqbalance-ban-ioapic-level",
+        value: Value::Bool(false),
+        matching: Match::Exact,
+        effect: Effect::Immediate,
+        description: "Remove irqbalance IO-APIC level ban",
+    }];
+    let disabled = apply(&mut sd, disable, Mode::Apply);
+    assert!(!disabled.has_failures(), "{:?}", disabled.entries);
+    assert_eq!(disabled.entries[0].status, Status::Changed);
+    assert!(!sd.irqbalance_dropin().exists());
+    assert_eq!(
+        fs::read_to_string(&restarts).unwrap(),
+        "try-restart irqbalance.service\ntry-restart irqbalance.service\n"
+    );
+}
+
+#[test]
+fn modemsquasher_install_dry_run_repair_and_repeat() {
+    let dir = TempDir::new("modemsquasher");
+    let etc = dir.0.join("etc");
+    let systemctl = dir.0.join("systemctl");
+    let log = dir.0.join("writes");
+    fs::write(
+        &systemctl,
+        format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    --version) echo systemd ;;
+    list-unit-files) echo 'ModemManager.service enabled enabled' ;;
+    is-enabled) test -f '{log}' && echo enabled ;;
+    show) test -f '{log}' && echo active ;;
+    daemon-reload|enable|restart) echo "$*" >> '{log}' ;;
+    *) exit 2 ;;
+esac
+"#,
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut sd = Systemd::with_test_env(&etc, systemctl);
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == "modemsquasher")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+    let apply_once = |sd: &mut Systemd, mode| apply(sd, settings, mode);
+    let before = apply_once(&mut sd, Mode::DryRun);
+    assert!(matches!(before.entries[0].status, Status::Skipped(_)));
+    let folder = etc.join("local-bin");
+    fs::create_dir_all(&folder).unwrap();
+    let src = folder.join("modemsquasher");
+    fs::write(&src, b"version1").unwrap();
+    let target = etc.join("usr-local-bin/modemsquasher");
+    let unit = etc.join("system/modemsquasher.service");
+    apply_once(&mut sd, Mode::DryRun);
+    assert!(!log.exists() && !target.exists() && !unit.exists());
+    apply_once(&mut sd, Mode::Apply);
+    assert_eq!(fs::read(&target).unwrap(), b"version1");
+    assert!(
+        fs::read_to_string(&unit)
+            .unwrap()
+            .contains("ExecStart=/usr/local/bin/modemsquasher daemon")
+    );
+    let first = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        first,
+        "daemon-reload\nenable modemsquasher.service\nrestart modemsquasher.service\n"
+    );
+    apply_once(&mut sd, Mode::Apply);
+    assert_eq!(fs::read_to_string(&log).unwrap(), first);
+    fs::write(src, b"version2").unwrap();
+    apply_once(&mut sd, Mode::Apply);
+    assert_eq!(fs::read(target).unwrap(), b"version2");
+    assert_eq!(fs::read_to_string(log).unwrap(), first.repeat(2));
+}
+
+#[test]
+fn bestlinkd_shaper_dry_run_apply_and_repeat() {
+    let dir = TempDir::new("bestlinkd-shaper");
+    let etc = dir.0.join("etc/systemd");
+    let systemctl = dir.0.join("systemctl");
+    let log = dir.0.join("writes");
+    fs::write(
+        &systemctl,
+        format!(
+            r#"#!/bin/sh
+set -eu
+case "$1" in
+    --version) echo systemd ;;
+    --user) shift; echo "user $*" >> '{log}' ;;
+    *) exit 2 ;;
+esac
+"#,
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut sd = Systemd::with_test_env(&etc, systemctl);
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == "bestlinkd-shaper")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    // Skipped when bestlinkd is not installed.
+    let before = apply(&mut sd, settings, Mode::DryRun);
+    assert!(matches!(before.entries[0].status, Status::Skipped(_)));
+
+    // Install fake bestlinkd binary in isolated local-bin.
+    let folder = etc.join("local-bin");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("bestlinkd"), b"fake-bestlinkd").unwrap();
+
+    let modules_conf = dir.0.join("etc/modules-load.d/99-lnxmaster-cake.conf");
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert!(matches!(dry.entries[0].status, Status::WouldChange));
+    assert!(!modules_conf.exists());
+
+    // Apply writes modules-load.d conf, sets capability marker, and restarts user unit.
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(applied.entries[0].status, Status::Changed));
+    let conf_text = fs::read_to_string(&modules_conf).unwrap();
+    assert!(conf_text.contains("sch_cake"));
+    assert!(conf_text.contains("ifb"));
+    assert!(conf_text.contains("act_mirred"));
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "user try-restart bestlinkd.service\n"
+    );
+
+    // Repeat is idempotent (Unchanged, no extra restart).
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(repeat.entries[0].status, Status::Unchanged));
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "user try-restart bestlinkd.service\n"
+    );
+}
+
+#[test]
+fn zram_16g_skips_writes_and_reverts() {
+    let dir = TempDir::new("zram-16g");
+    let etc = dir.0.join("etc/systemd");
+    let systemctl = dir.0.join("systemctl");
+    let log = dir.0.join("writes");
+    fs::write(
+        &systemctl,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == "zram-16g")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    // Skipped when zram-generator is not installed.
+    let mut sd = Systemd::with_test_env(&etc, &systemctl);
+    let skipped = apply(&mut sd, settings, Mode::DryRun);
+    assert!(matches!(skipped.entries[0].status, Status::Skipped(_)));
+
+    // Enable with fake zram-generator binary.
+    let zram_gen = dir.0.join("zram-generator");
+    fs::write(&zram_gen, b"fake").unwrap();
+    let mut sd = Systemd::with_test_env(&etc, &systemctl).with_zram_generator(zram_gen);
+    let conf = sd.zram_generator_conf();
+
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert!(matches!(dry.entries[0].status, Status::WouldChange));
+    assert!(!conf.exists());
+
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(applied.entries[0].status, Status::Changed));
+    assert_eq!(
+        fs::read_to_string(&conf).unwrap(),
+        "# Managed by lnxmaster\n[zram0]\nzram-size = min(ram / 2, 16384)\n"
+    );
+
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(repeat.entries[0].status, Status::Unchanged));
+
+    let mut disable = setting.clone();
+    disable.value = Value::Bool(false);
+    let reverted = apply(&mut sd, std::slice::from_ref(&disable), Mode::Apply);
+    assert!(matches!(reverted.entries[0].status, Status::Changed));
+    assert!(!conf.exists());
+}
+
+#[test]
+fn desktop_input_priority_writes_reloads_and_reverts() {
+    let dir = TempDir::new("desktop-input-priority");
+    let etc = dir.0.join("etc/systemd");
+    let systemctl = dir.0.join("systemctl");
+    let log = dir.0.join("writes");
+    fs::write(
+        &systemctl,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut sd = Systemd::with_test_env(&etc, &systemctl);
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == "desktop-input-priority")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    let shell_dropin = sd.desktop_input_priority_dropin("org.gnome.Shell@.service.d");
+    let lnxmac_dropin = sd.desktop_input_priority_dropin("lnxmac.service.d");
+    let nippled_dropin = sd.desktop_input_priority_dropin("nippled.service.d");
+
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert!(matches!(dry.entries[0].status, Status::WouldChange));
+    assert!(!shell_dropin.exists());
+
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(applied.entries[0].status, Status::Changed));
+
+    let shell_text = fs::read_to_string(&shell_dropin).unwrap();
+    assert!(shell_text.contains("CPUWeight=500"));
+    assert!(shell_text.contains("IOWeight=500"));
+    assert!(shell_text.contains("MemoryLow=512M"));
+    assert!(!shell_text.contains("Nice="));
+
+    for path in [&lnxmac_dropin, &nippled_dropin] {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("CPUWeight=500"));
+        assert!(text.contains("IOWeight=500"));
+        assert!(text.contains("MemoryLow=32M"));
+        assert!(!text.contains("Nice="));
+    }
+
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(repeat.entries[0].status, Status::Unchanged));
+
+    let mut disable = setting.clone();
+    disable.value = Value::Bool(false);
+    let reverted = apply(&mut sd, std::slice::from_ref(&disable), Mode::Apply);
+    assert!(matches!(reverted.entries[0].status, Status::Changed));
+    assert!(!shell_dropin.exists());
+    assert!(!lnxmac_dropin.exists());
+    assert!(!nippled_dropin.exists());
 }

@@ -45,12 +45,26 @@ Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and
 | `shotteri` | `b` (bool) | `true` | Autostart Shotteri (`software.finerthings.Shotteri`) hidden in the background (`--hidden`) so capture shortcuts trigger instantaneously without cold GTK startup. |
 | `workspace-extension` | `b` (bool) | `true` | Install and enable `lnxmaster@matti.github.io` in GNOME Shell so autostart entries with `X-Lnxmaster-Workspace` are placed onto their workspaces at login (takes effect on next login on Wayland). |
 
+## Display (`display`)
+
+Uses `gdbus` to query and apply monitor modes via `org.gnome.Mutter.DisplayConfig` (persisted to `~/.config/monitors.xml`). Skipped automatically when `DisplayConfig` is unavailable or no connected monitor advertises a VRR mode.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `variable-refresh-rate` | `b` (bool) | `true` | Enable Variable Refresh Rate (VRR) on connected VRR-capable displays (such as 120 Hz OLED laptop panels) for smoother motion and lower idle refresh power without touching non-VRR monitors. |
+
 ## Kernel (`sysctl`)
 
 | Key | Type | Value | What and why |
 |---|---|---|---|
 | `fs.inotify.max_user_instances` | `u` (uint64) | `>= 1024` | Maximum inotify instances per user (Linux kernel default `128`). Modern desktops running terminals, IDEs, file watchers and agents easily exceed 128 instances and fail with `Too many open files (os error 24)`. Higher values already configured on the system are left untouched. Persisted in `/etc/sysctl.d/99-lnxmaster.conf` and applied live to `/proc/sys/fs/inotify/max_user_instances`. |
 | `kernel.sysrq` | `u` (uint64) | `244` | SysRq bitmask enabling emergency `REISUB` recovery (`sync`, `remount-ro`, `reboot`/`poweroff`, and `kill` signals; Fedora default is `16`, sync only) in case a kernel driver deadlocks. |
+| `vm.page-cluster` | `u` (uint64) | `0` | Disable swap readahead (`0` pages instead of kernel default `3`, 8 pages). Zram lives in RAM so readahead wastes CPU decompressing unrelated swap pages and adds page-fault latency spikes. |
+| `vm.watermark_boost_factor` | `u` (uint64) | `0` | Disable `kswapd` watermark boosting (kernel default `15000`) to prevent sudden memory-reclaim bursts from stalling interactive desktop rendering. |
+| `vm.swappiness` | `u` (uint64) | `10` | Bias memory reclaim away from anonymous pages (`10` instead of default `60`) so GNOME Shell and interactive desktop apps stay resident in RAM instead of paging into `zram0`. |
+| `net.ipv4.tcp_congestion_control` | `s` (string) | `'bbr'` | Switch TCP congestion control from `cubic` to `bbr` (kernel auto-loads `tcp_bbr`). Improves throughput stability and lowers bufferbloat latency on variable-latency, noisy, or asymmetric cellular (5G/LTE) and Wi-Fi links. |
+| `net.ipv4.conf.default.rp_filter` | `u` (uint64) | `2` | Set default reverse-path filtering to loose mode (`2`, RFC 3704 feasible path) so multi-uplink probes bound via `SO_BINDTODEVICE` (such as `bestlinkd` probing a secondary Wi-Fi or WWAN link) receive replies reliably across distros. |
+| `net.core.netdev_max_backlog` | `u` (uint64) | `>= 16384` | Per-CPU softnet receive queue backlog (Linux default `1000`). Prevents `rx_dropped` / `softnet_stat` packet drops when `mhi_wwan_mbim` (5G) or Wi-Fi 7 delivers aggregated 32 KB bursts at 500-800+ Mbps via `netif_rx()`. Higher values already configured on the system are left untouched. |
 
 ## Kernel module parameters (`modprobe`)
 
@@ -71,10 +85,16 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `reboot-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog (`iTCO_wdt`) for 30 seconds during reboot (default `10min`). If a wedged kernel driver deadlocks inside `device_shutdown()`, the hardware watchdog forces a reset automatically in 30 seconds instead of hanging indefinitely. |
 | `kexec-watchdog` | `s` (string) | `'30s'` | Arm the hardware watchdog for 30 seconds during `kexec` transitions as well. |
 | `modemmanager-fast-stop` | `b` (bool) | `true` | Cap `ModemManager.service` `TimeoutStopSec=10s` and set `TimeoutStopFailureMode=terminate` so WWAN sleep-preparation timeouts during reboot do not burn 45 seconds and dump a core file. |
+| `modemsquasher` | `b` (bool) | `true` | When ModemManager and `~/.local/bin/modemsquasher` are installed, deploy a root-owned copy in `/usr/local/bin`, install its system service, and verify that it is enabled and active. The watchdog uses the journal and MBIM control probes to recover the Foxconn T99W696.02. |
+| `bestlinkd-shaper` | `b` (bool) | `true` | When `~/.local/bin/bestlinkd` is installed, persist `ifb`, `sch_cake`, and `act_mirred` in `/etc/modules-load.d/99-lnxmaster-cake.conf`, load them live, grant `cap_net_admin=ep` to `~/.local/bin/bestlinkd`, and restart `bestlinkd.service` so adaptive CAKE WWAN shaping is active. |
+| `irqbalance-ban-ioapic-level` | `b` (bool) | `true` | Install `/etc/systemd/system/irqbalance.service.d/99-lnxmaster.conf` appending `--banmod` for `intel-lpss`, `i2c_designware`, `i801_smbus`, `acpi`, `INTC`, and `INT34`, then `daemon-reload` and `try-restart irqbalance.service`. Prevents `irqbalance` from migrating high-frequency `IR-IO-APIC` level-triggered `fasteoi` interrupts (such as the Intel LPSS DesignWare I2C controller hosting Sensel touchpads) across CPU cores, avoiding stuck IO-APIC `Remote IRR` lockups (`controller timed out`). Skipped automatically when `irqbalance.service` is not installed. |
+| `vt2-gnome-no-kmscon` | `b` (bool) | `true` | Mask `kmsconvt@tty2.service` so `autovt@tty2` never spawns `kmscon` on GDM's GNOME desktop VT (`tty2`). If `kmscon` starts on GDM's `user_tty_device_t`-labeled `/dev/tty2`, SELinux blocks VT open and `kmscon` falls back to VT-less mode holding DRM master permanently across VT switches. Skipped automatically when `kmsconvt@.service` is not installed. |
 | `vt9-raw-getty` | `b` (bool) | `true` | Mask `kmsconvt@tty9.service` and enable `getty@tty9.service` so `vt9` (the rightmost VT) is guaranteed to remain a pure kernel text TTY rescue shell with zero `kmscon`, DRM, or Wayland dependencies. |
-| `vt3-bareland` | `b` (bool) | `true` | When `~/.local/bin/bareland` is installed, install it to `/usr/local/bin/bareland` (with system `bin_t` SELinux context), enable `/etc/systemd/system/bareland-vt3.service`, and mask `kmsconvt@tty3.service` so `vt3` runs the minimalist `bareland` Wayland HMI compositor. Skipped automatically when `bareland` is not installed. |
-| `vt10-gamescope` | `b` (bool) | `true` | When `gamescope` and `steam` are installed, install `/usr/local/bin/gamescope-vt10`, `/usr/local/bin/steamos-session-select`, and `/etc/systemd/system/gamescope-vt10.service`, and mask `kmsconvt@tty10.service`. Stays in 0% CPU standby until you switch to `vt10` (`Ctrl+Alt+F10`), then launches Steam Deck Game Mode (`gamescope --backend drm -e -f -- steam -gamepadui -steamos3 -steampal -steamdeck`) with 2x HiDPI integer scaling and returns to `vt2` GNOME when exiting via Switch to Desktop. |
+| `vt3-bareland` | `b` (bool) | `true` | When `~/.local/bin/bareland` is installed, install it to `/usr/local/bin/bareland` (with system `bin_t` SELinux context) and `/usr/local/bin/bareland-vt3` (on-demand standby launcher), enable `/etc/systemd/system/bareland-vt3.service`, and mask `kmsconvt@tty3.service` so `vt3` runs the minimalist `bareland` Wayland HMI compositor on demand. Registers `Type=tty` with `systemd-logind` so GDM never mistakes `vt3` for an existing graphical session, then exports `XDG_SESSION_TYPE=wayland` inside the launcher once you switch to `vt3`. Skipped automatically when `bareland` is not installed. |
+| `vt10-gamescope` | `b` (bool) | `true` | When `gamescope` and `steam` are installed, install `/usr/local/bin/gamescope-vt10`, `/usr/local/bin/steamos-session-select`, and `/etc/systemd/system/gamescope-vt10.service`, and mask `kmsconvt@tty10.service`. Registers `Type=tty` with `systemd-logind` so GDM still starts GNOME on `vt2`, stays in 0% CPU standby until you switch to `vt10` (`Ctrl+Alt+F10`), then exports `XDG_SESSION_TYPE=wayland` and launches Steam Deck Game Mode (`gamescope --backend drm -e -f -- steam -gamepadui -steamos3 -steampal -steamdeck`) with 2x HiDPI integer scaling and returns to `vt2` GNOME when exiting via Switch to Desktop. |
 | `vt-placeholders` | `b` (bool) | `true` | Install `/etc/bareland-vt/vt4.issue` through `vt9.issue` and systemd drop-ins for `kmsconvt@tty4..tty8` and `getty@tty9` so each VT clearly displays its assigned role and navigation map before login. |
+| `zram-16g` | `b` (bool) | `true` | Write `/etc/systemd/zram-generator.conf` with `zram-size = min(ram / 2, 16384)` (takes effect on reboot; skipped automatically when `zram-generator` is absent). Fedora's default `min(ram, 8192)` caps `zram0` at 8 GiB even on 32 GiB laptops, saturating swap under heavy container/browser workloads. |
+| `desktop-input-priority` | `b` (bool) | `true` | Install user systemd cgroup v2 drop-ins (`/etc/systemd/user/{org.gnome.Shell@.service,lnxmac.service,nippled.service}.d/99-lnxmaster.conf`) setting `CPUWeight=500`, `IOWeight=500`, and `MemoryLow=512M` (GNOME Shell) / `32M` (`lnxmac`, `nippled`). Protects the Wayland compositor and input daemons from memory reclaim and CPU/IO starvation without setting negative `Nice=` in unprivileged user units. |
 
 ## Virtual console (`vconsole`)
 
@@ -84,6 +104,14 @@ Updates `/etc/vconsole.conf` while preserving existing keys (such as `KEYMAP`) a
 |---|---|---|---|
 | `font` | `s` (string) | `'latarcyrheb-sun32'` | Use the 16x32 `latarcyrheb-sun32` console font instead of Fedora's tiny 8x16 `eurlatgr` so raw kernel `fbcon` (rescue shell, SAK fallback after killing `kmscon`, shutdown screen) stays legible on high-DPI 2.8K/4K panels. |
 
+## PAM (`pam`)
+
+Updates `/etc/pam.d/sudo` when it uses Fedora's default `auth include system-auth` stack and `system-auth` enables `pam_fprintd.so`. Skipped automatically if `pam_fprintd.so`/`pam_exec.so` are missing, fingerprint auth is not enabled in `system-auth`, or `/etc/pam.d/sudo` already has custom `auth` rules.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `sudo-fingerprint-ok` | `b` (bool) | `true` | Run `pam_exec.so quiet stdout /usr/bin/echo ok` right after `pam_fprintd.so` succeeds in `/etc/pam.d/sudo`, then stop auth with `pam_permit.so` and fall back to `password-auth` on failure. Prints `ok` to the terminal once the fingerprint is accepted so long-running silent `sudo` commands give immediate feedback without leaking into command `stdout`/`stderr`. |
+
 ## User groups (`groups`)
 
 Reads supplementary group membership from `/etc/group` (no root required) and adds missing memberships via `usermod -aG` (falling back to `sudo` when root is required; takes effect on the next login). Skipped automatically for `root`, when `usermod` is missing, or when the group does not exist.
@@ -91,6 +119,7 @@ Reads supplementary group membership from `/etc/group` (no root required) and ad
 | Key | Type | Value | What and why |
 |---|---|---|---|
 | `audio` | `b` (bool) | `true` | Add the desktop user to the `audio` group so `/dev/snd/*` remains accessible across virtual terminal (`vt`) switches. Without this, switching to an unlogged-in VT causes `systemd-logind` to revoke `uaccess` ACLs, making WirePlumber drop the sound card and GNOME flash a microphone-mute OSD on return. |
+| `dialout` | `b` (bool) | `true` | Add the desktop user to the `dialout` group so USB serial adapters and microcontroller debug units (`/dev/ttyACM*`, `/dev/ttyUSB*`, such as ESP32 USB-Serial/JTAG) can be flashed and monitored without root or ad-hoc ACLs. |
 
 ## Hardware power management (`udev`)
 
