@@ -104,19 +104,30 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
         "io.github.tobagin.karere",
     );
     seed_flatpak_desktop(&apps, "com.slack.Slack.desktop", "Slack", "com.slack.Slack");
+    seed_flatpak_desktop(
+        &apps,
+        "dev.vencord.Vesktop.desktop",
+        "Vesktop",
+        "dev.vencord.Vesktop",
+    );
     fs::write(
         apps.join("software.finerthings.Shotteri.desktop"),
         "[Desktop Entry]\nType=Application\nName=Shotteri\nExec=/usr/local/bin/shotteri %F\n",
     )
     .expect("write shotteri desktop file");
 
-    // Seed Telegram's unmanaged XDG portal autostart entry with -autostart; lnxmaster should upgrade it.
+    // Seed Telegram's and Vesktop's unmanaged XDG portal autostart entries; lnxmaster should upgrade them.
     fs::create_dir_all(&autostart).expect("create autostart dir");
     fs::write(
         autostart.join("org.telegram.desktop.desktop"),
         "[Desktop Entry]\nType=Application\nName=Telegram\nExec=flatpak run --command=/app/bin/Telegram org.telegram.desktop -autostart\n",
     )
     .expect("seed old telegram autostart");
+    fs::write(
+        autostart.join("dev.vencord.Vesktop.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Vesktop\nX-XDP-Autostart=dev.vencord.Vesktop\nExec=flatpak run --command=startvesktop dev.vencord.Vesktop --enable-speech-dispatcher\nX-Flatpak=dev.vencord.Vesktop\n",
+    )
+    .expect("seed old vesktop autostart");
 
     let mut prefs = Startup::with_test_env(
         &autostart,
@@ -139,7 +150,7 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
     assert!(!extensions.join(EXTENSION_UUID).exists());
     assert!(!gsettings_cfg.join("glib-2.0/settings/keyfile").exists());
 
-    // Real apply writes all 4 autostart files and installs/enables the extension.
+    // Real apply writes all 5 visible autostart files, shotteri, and installs/enables the extension.
     let first = apply(&mut prefs, &table, Mode::Apply);
     assert!(!first.has_failures(), "apply failed: {:?}", first.entries);
     assert!(
@@ -159,11 +170,15 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
     );
     assert_eq!(
         prefs.read(STARTUP_SCHEMA, "whatsapp").unwrap(),
-        Some(Value::Uint(3))
+        Some(Value::Uint(2))
     );
     assert_eq!(
         prefs.read(STARTUP_SCHEMA, "slack").unwrap(),
-        Some(Value::Uint(4))
+        Some(Value::Uint(2))
+    );
+    assert_eq!(
+        prefs.read(STARTUP_SCHEMA, "vesktop").unwrap(),
+        Some(Value::Uint(2))
     );
     assert_eq!(
         prefs.read(STARTUP_SCHEMA, "shotteri").unwrap(),
@@ -183,6 +198,11 @@ fn startup_apps_and_extension_round_trip_and_idempotency() {
     assert!(telegram_file.contains("Exec=flatpak run org.telegram.desktop\n"));
     assert!(telegram_file.contains("X-Lnxmaster-Workspace=2\n"));
     assert!(!telegram_file.contains("-autostart"));
+
+    let vesktop_file = fs::read_to_string(autostart.join("dev.vencord.Vesktop.desktop")).unwrap();
+    assert!(vesktop_file.contains("Exec=flatpak run dev.vencord.Vesktop\n"));
+    assert!(vesktop_file.contains("X-Lnxmaster-Workspace=2\n"));
+    assert!(!vesktop_file.contains("X-XDP-Autostart"));
 
     let ext_dir = extensions.join(EXTENSION_UUID);
     assert_eq!(

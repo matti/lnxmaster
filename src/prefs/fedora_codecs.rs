@@ -21,6 +21,20 @@ use std::process::{Command, Stdio};
 const DEFAULT_OS_RELEASE: &str = "/etc/os-release";
 const DEFAULT_OSTREE_MARKER: &str = "/run/ostree-booted";
 const DEFAULT_PCI_DEVICES: &str = "/sys/bus/pci/devices";
+const DEFAULT_YUM_REPOS_DIR: &str = "/etc/yum.repos.d";
+
+const NM_FIX_KEY: &str = "networkmanager-secrets-fix";
+const NM_FIX_REPO_FILENAME: &str = "lnxmaster-networkmanager.repo";
+const NM_FIX_RELEASE_MARKER: &str = ".lnxmaster";
+const NM_FIX_SUPPORTED_VERSIONS: &[&str] = &["45"];
+const NM_FIX_REPO_CONTENT: &str = "\
+[lnxmaster-networkmanager]
+name=lnxmaster patched NetworkManager (Fedora $releasever - $basearch)
+baseurl=https://matti.github.io/NetworkManager/fedora/$releasever/$basearch/
+enabled=1
+gpgcheck=0
+priority=50
+";
 
 const GSTREAMER_PACKAGES: &[&str] = &[
     "gstreamer1-plugins-bad-freeworld",
@@ -48,6 +62,7 @@ pub struct FedoraCodecs {
     os_release_path: PathBuf,
     ostree_marker_path: PathBuf,
     pci_devices_dir: PathBuf,
+    yum_repos_dir: PathBuf,
     gstreamer_cache_dir: Option<PathBuf>,
     rpm_bin: PathBuf,
     dnf_bin: PathBuf,
@@ -66,6 +81,7 @@ impl FedoraCodecs {
             os_release_path: PathBuf::from(DEFAULT_OS_RELEASE),
             ostree_marker_path: PathBuf::from(DEFAULT_OSTREE_MARKER),
             pci_devices_dir: PathBuf::from(DEFAULT_PCI_DEVICES),
+            yum_repos_dir: PathBuf::from(DEFAULT_YUM_REPOS_DIR),
             gstreamer_cache_dir: default_gstreamer_cache_dir(),
             rpm_bin: PathBuf::from("rpm"),
             dnf_bin: PathBuf::from("dnf"),
@@ -82,15 +98,27 @@ impl FedoraCodecs {
         rpm_bin: impl Into<PathBuf>,
         dnf_bin: impl Into<PathBuf>,
     ) -> Self {
+        let os_release_path = os_release_path.into();
+        let yum_repos_dir = os_release_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"))
+            .join("yum.repos.d");
         Self {
-            os_release_path: os_release_path.into(),
+            os_release_path,
             ostree_marker_path: ostree_marker_path.into(),
             pci_devices_dir: pci_devices_dir.into(),
+            yum_repos_dir,
             gstreamer_cache_dir: None,
             rpm_bin: rpm_bin.into(),
             dnf_bin: dnf_bin.into(),
             allow_sudo: false,
         }
+    }
+
+    /// Override `/etc/yum.repos.d` for isolated tests.
+    pub fn with_yum_repos_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.yum_repos_dir = dir.into();
+        self
     }
 
     /// Override the GStreamer registry cache directory invalidated after codec updates (for tests).
@@ -123,6 +151,74 @@ impl FedoraCodecs {
                 }
             })?;
         Ok(output.status.success())
+    }
+
+    fn rpm_release(&self, pkg: &str) -> Result<Option<String>> {
+        let output = Command::new(&self.rpm_bin)
+            .args(["-q", "--qf", "%{RELEASE}", pkg])
+            .output()
+            .map_err(|err| {
+                if err.kind() == ErrorKind::NotFound {
+                    Error("rpm command not found".into())
+                } else {
+                    Error(format!("failed to run rpm: {err}"))
+                }
+            })?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        ))
+    }
+
+    fn write_repo_file(&self, path: &Path, content: &str) -> Result<()> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error(format!("repo path {} has no parent", path.display())))?;
+        if self.allow_sudo && !is_running_as_root() {
+            // Inherit stdio so sudo can prompt interactively if needed.
+            let status = Command::new("sudo")
+                .args([
+                    "--",
+                    "sh",
+                    "-c",
+                    "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\"",
+                    "_",
+                ])
+                .arg(parent)
+                .arg(path)
+                .arg(content)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map_err(|err| {
+                    if err.kind() == ErrorKind::NotFound {
+                        Error("sudo command not found (run as root to write repo file)".into())
+                    } else {
+                        Error(format!("failed to run sudo: {err}"))
+                    }
+                })?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(Error(format!("sudo exited with {status}")))
+            }
+        } else {
+            fs::create_dir_all(parent).map_err(|err| {
+                Error(format!(
+                    "failed to create repo dir {}: {err}",
+                    parent.display()
+                ))
+            })?;
+            fs::write(path, content).map_err(|err| {
+                Error(format!(
+                    "failed to write repo file {}: {err}",
+                    path.display()
+                ))
+            })
+        }
     }
 
     fn run_dnf(&self, args: &[&str]) -> Result<()> {
@@ -207,6 +303,21 @@ impl Prefs for FedoraCodecs {
                     None
                 }
             }
+            NM_FIX_KEY => {
+                if std::env::consts::ARCH != "x86_64" {
+                    Some("patched NetworkManager repo only supports x86_64".into())
+                } else if !os
+                    .as_ref()
+                    .and_then(|o| o.version_id.as_deref())
+                    .is_some_and(|v| NM_FIX_SUPPORTED_VERSIONS.contains(&v))
+                {
+                    Some("patched NetworkManager repo only targets Fedora 45".into())
+                } else if !self.rpm_installed(&["NetworkManager"]).unwrap_or(false) {
+                    Some("NetworkManager not installed".into())
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -222,6 +333,16 @@ impl Prefs for FedoraCodecs {
             "vaapi-intel" => self.rpm_installed(&["intel-media-driver"])?,
             "vaapi-amd" => self.rpm_installed(&["mesa-va-drivers-freeworld"])?,
             "gamescope-steam" => self.rpm_installed(GAMESCOPE_STEAM_PACKAGES)?,
+            NM_FIX_KEY => {
+                let repo_ok = fs::read_to_string(self.yum_repos_dir.join(NM_FIX_REPO_FILENAME))
+                    .ok()
+                    .as_deref()
+                    == Some(NM_FIX_REPO_CONTENT);
+                let release_ok = self
+                    .rpm_release("NetworkManager")?
+                    .is_some_and(|r| r.contains(NM_FIX_RELEASE_MARKER));
+                repo_ok && release_ok
+            }
             _ => return Err(Error(format!("unknown fedora-codecs setting: {key}"))),
         };
         Ok(Some(Value::Bool(installed)))
@@ -276,6 +397,18 @@ impl Prefs for FedoraCodecs {
                 let mut args = vec!["install", "-y"];
                 args.extend_from_slice(GAMESCOPE_STEAM_PACKAGES);
                 self.run_dnf(&args)?;
+            }
+            NM_FIX_KEY => {
+                let repo_path = self.yum_repos_dir.join(NM_FIX_REPO_FILENAME);
+                self.write_repo_file(&repo_path, NM_FIX_REPO_CONTENT)?;
+                self.run_dnf(&[
+                    "upgrade",
+                    "-y",
+                    "--refresh",
+                    "--allowerasing",
+                    "NetworkManager",
+                    "NetworkManager-*",
+                ])?;
             }
             _ => return Err(Error(format!("unknown fedora-codecs setting: {key}"))),
         }

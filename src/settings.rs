@@ -58,6 +58,7 @@ pub const FEDORA_CODECS_SCHEMA: &str = "fedora-codecs";
 pub const STARTUP_SCHEMA: &str = "startup";
 pub const DISPLAY_SCHEMA: &str = "display";
 pub const PAM_SCHEMA: &str = "pam";
+pub const LOCAL_MAIL_SCHEMA: &str = "local-mail";
 
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
 const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
@@ -387,6 +388,22 @@ const fn pam(
     }
 }
 
+const fn local_mail(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: LOCAL_MAIL_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
 use Effect::{Immediate, Reboot, RelaunchApps, Relogin};
 use Value::{Bool, Int, Str, StrArray, Uint};
 
@@ -447,8 +464,9 @@ pub const SETTINGS: &[Setting] = &[
     // Startup apps: launch at login and place on dedicated workspaces (login only).
     startup("kukka", Uint(1), Relogin, "Autostart kukka on workspace 1 at login"),
     startup("telegram", Uint(2), Relogin, "Autostart Telegram on workspace 2 at login"),
-    startup("whatsapp", Uint(3), Relogin, "Autostart WhatsApp (Karere) on workspace 3 at login"),
-    startup("slack", Uint(4), Relogin, "Autostart Slack on workspace 4 at login"),
+    startup("whatsapp", Uint(2), Relogin, "Autostart WhatsApp (Karere) on workspace 2 at login"),
+    startup("slack", Uint(2), Relogin, "Autostart Slack on workspace 2 at login"),
+    startup("vesktop", Uint(2), Relogin, "Autostart Vesktop (Discord) on workspace 2 at login"),
     startup("shotteri", Bool(true), Relogin, "Autostart Shotteri hidden in the background for instant capture"),
     startup("workspace-extension", Bool(true), Relogin, "Install and enable GNOME Shell workspace placement and brightness repeat extension"),
 
@@ -462,6 +480,7 @@ pub const SETTINGS: &[Setting] = &[
     sysctl("kernel.sysrq", Uint(244), Immediate, "SysRq bitmask: 244 (enable emergency REISUB recovery)"),
     sysctl("vm.page-cluster", Uint(0), Immediate, "Disable swap readahead (0 pages) for low-latency zram page-ins"),
     sysctl("vm.watermark_boost_factor", Uint(0), Immediate, "Disable watermark boost to avoid kswapd reclaim stalls"),
+    sysctl("vm.watermark_scale_factor", Uint(150), Immediate, "Keep ~1.5% RAM free headroom so kswapd/kcompactd defragment before GPU/app allocs stall"),
     sysctl("vm.swappiness", Uint(10), Immediate, "Keep active desktop compositor and apps in RAM (swappiness 10)"),
     sysctl("net.ipv4.tcp_congestion_control", Str(Cow::Borrowed("bbr")), Immediate, "TCP congestion control: bbr (better latency and throughput on noisy 5G/Wi-Fi)"),
     sysctl("net.ipv4.conf.default.rp_filter", Uint(2), Immediate, "Default reverse-path filter: 2 (loose mode for multi-uplink probing)"),
@@ -488,8 +507,10 @@ pub const SETTINGS: &[Setting] = &[
     systemd("vt9-raw-getty", Bool(true), Immediate, "Dedicate vt9 (last VT) to raw agetty text rescue shell (no kmscon or graphics)"),
     systemd("vt3-bareland", Bool(true), Immediate, "Dedicate vt3 to bareland HMI compositor (mask kmsconvt@tty3)"),
     systemd("vt-placeholders", Bool(true), Immediate, "Show VT role placeholder banners on vt4..vt9 login consoles"),
-    systemd("zram-16g", Bool(true), Reboot, "Raise zram0 swap cap to min(ram / 2, 16384) MiB (avoids 8 GiB zram saturation)"),
+    systemd("zram-zstd", Bool(true), Reboot, "Configure zram0 swap to full RAM size with zstd compression (priority 100)"),
+    systemd("nvme-emergency-swap", Bool(true), Immediate, "Create and enable an 8 GiB low-priority NVMe emergency swapfile (/var/swap/swapfile, priority 10)"),
     systemd("desktop-input-priority", Bool(true), Relogin, "Protect GNOME Shell, lnxmac, and nippled from swap and CPU starvation via user cgroup v2 weights"),
+    systemd("thp-defrag-defer", Bool(true), Immediate, "Set transparent_hugepage/defrag to defer so MADV_HUGEPAGE never stalls frames in direct compaction"),
     systemd("fprintd-no-timeout", Bool(true), Immediate, "Keep fprintd running without idle timeout to avoid unlock cold-start delay"),
 
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
@@ -528,10 +549,16 @@ pub const SETTINGS: &[Setting] = &[
     fedora_codec("vaapi-intel", Bool(true), RelaunchApps, "Install Intel VA-API full hardware video driver (intel-media-driver)"),
     fedora_codec("vaapi-amd", Bool(true), RelaunchApps, "Install AMD VA-API full hardware video driver (mesa-va-drivers-freeworld)"),
     fedora_codec("gamescope-steam", Bool(true), Immediate, "Install Valve gamescope microcompositor and Steam client for VT10 Game Mode"),
+    fedora_codec("networkmanager-secrets-fix", Bool(true), Reboot, "Install patched NetworkManager (matti/NetworkManager repo) preventing concurrent GetSecrets from canceling Wi-Fi password prompts"),
 
     // VT10 Steam Deck Game Mode: runs after gamescope-steam so a single lnxmaster run installs
     // the packages and immediately enables on-demand gamescope on tty10.
     systemd("vt10-gamescope", Bool(true), Immediate, "Dedicate vt10 to on-demand Steam Deck Game Mode (gamescope + steam -gamepadui)"),
+
+    // Local Unix mail: s-nail (mail) + socket-only OpenSMTPD + root alias + zsh inbox banner.
+    local_mail("packages", Bool(true), Immediate, "Install s-nail (mail) and opensmtpd for local system mail"),
+    local_mail("opensmtpd-local-only", Bool(true), Immediate, "Configure socket-only OpenSMTPD local delivery and alias root mail to current user"),
+    local_mail("zsh-inbox-banner", Bool(true), Immediate, "Show local mail headers when opening an interactive zsh terminal"),
 ];
 
 #[cfg(test)]
@@ -636,6 +663,7 @@ mod tests {
         for (key, expected) in [
             ("vm.page-cluster", 0),
             ("vm.watermark_boost_factor", 0),
+            ("vm.watermark_scale_factor", 150),
             ("vm.swappiness", 10),
         ] {
             let s = SETTINGS
@@ -646,7 +674,13 @@ mod tests {
             assert_eq!(s.matching, Match::Exact);
         }
 
-        for key in ["zram-16g", "desktop-input-priority", "fprintd-no-timeout"] {
+        for key in [
+            "zram-zstd",
+            "nvme-emergency-swap",
+            "desktop-input-priority",
+            "thp-defrag-defer",
+            "fprintd-no-timeout",
+        ] {
             let s = SETTINGS
                 .iter()
                 .find(|s| s.schema == SYSTEMD_SCHEMA && s.key == key)
@@ -735,6 +769,10 @@ mod tests {
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-intel"));
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "vaapi-amd"));
         assert!(rpmfusion < pos(FEDORA_CODECS_SCHEMA, "gamescope-steam"));
+        assert_eq!(
+            SETTINGS[pos(FEDORA_CODECS_SCHEMA, "networkmanager-secrets-fix")].effect,
+            Reboot
+        );
         assert!(
             pos(FEDORA_CODECS_SCHEMA, "gamescope-steam") < pos(SYSTEMD_SCHEMA, "vt10-gamescope")
         );
@@ -758,8 +796,9 @@ mod tests {
 
         assert_eq!(find(STARTUP_SCHEMA, "kukka").value, Uint(1));
         assert_eq!(find(STARTUP_SCHEMA, "telegram").value, Uint(2));
-        assert_eq!(find(STARTUP_SCHEMA, "whatsapp").value, Uint(3));
-        assert_eq!(find(STARTUP_SCHEMA, "slack").value, Uint(4));
+        assert_eq!(find(STARTUP_SCHEMA, "whatsapp").value, Uint(2));
+        assert_eq!(find(STARTUP_SCHEMA, "slack").value, Uint(2));
+        assert_eq!(find(STARTUP_SCHEMA, "vesktop").value, Uint(2));
         assert_eq!(find(STARTUP_SCHEMA, "shotteri").value, Bool(true));
         assert_eq!(
             find(STARTUP_SCHEMA, "workspace-extension").value,
@@ -825,6 +864,25 @@ mod tests {
             assert_eq!(SETTINGS[quiet_pos].value, StrArray(Cow::Borrowed(expected)));
             assert_eq!(SETTINGS[noisy_pos].effect, Immediate);
             assert_eq!(SETTINGS[quiet_pos].effect, Immediate);
+        }
+    }
+
+    #[test]
+    fn local_mail_ordering_and_values() {
+        let pos = |key| {
+            SETTINGS
+                .iter()
+                .position(|s| s.schema == LOCAL_MAIL_SCHEMA && s.key == key)
+                .unwrap_or_else(|| panic!("missing local-mail setting {key}"))
+        };
+        let packages_pos = pos("packages");
+        let opensmtpd_pos = pos("opensmtpd-local-only");
+        let zsh_pos = pos("zsh-inbox-banner");
+        assert!(packages_pos < opensmtpd_pos);
+        for idx in [packages_pos, opensmtpd_pos, zsh_pos] {
+            assert_eq!(SETTINGS[idx].value, Bool(true));
+            assert_eq!(SETTINGS[idx].matching, Match::Exact);
+            assert_eq!(SETTINGS[idx].effect, Immediate);
         }
     }
 }

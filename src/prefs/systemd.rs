@@ -4,6 +4,7 @@
 //! back to `sudo` when permission is required.
 
 mod bestlinkd_shaper;
+mod emergency_swap;
 mod modemsquasher;
 
 use super::Prefs;
@@ -52,18 +53,32 @@ const DEFAULT_STEAMOS_SESSION_SELECT_BIN: &str = "/usr/local/bin/steamos-session
 const DEFAULT_VT_ISSUE_DIR: &str = "/etc/bareland-vt";
 const DEFAULT_ZRAM_GENERATOR_BIN: &str = "/usr/lib/systemd/system-generators/zram-generator";
 const ZRAM_GENERATOR_CONF: &str = "zram-generator.conf";
+const DEFAULT_URESOURCED_CONF: &str = "/etc/uresourced.conf";
+const URESOURCED_UNIT: &str = "uresourced.service";
+const DEFAULT_THP_DEFRAG_SYSFS: &str = "/sys/kernel/mm/transparent_hugepage/defrag";
+const DEFAULT_TMPFILES_DIR: &str = "/etc/tmpfiles.d";
+const THP_TMPFILES_NAME: &str = "99-lnxmaster-thp.conf";
+const STALE_USER_SLICE_CONTROL_FILES: &[&str] = &["50-MemoryMin.conf", "50-MemoryLow.conf"];
+const URESOURCED_MEMORY_SETTINGS: &[(&str, &str, &str)] = &[
+    ("Global", "MaxMemoryMin", "10%"),
+    ("Global", "MaxMemoryLow", "10%"),
+    ("ActiveUser", "MemoryMin", "250M"),
+    ("ActiveUser", "MemoryLow", "640M"),
+    ("SessionSlice", "MemoryMin", "250M"),
+    ("SessionSlice", "MemoryLow", "640M"),
+];
 const DESKTOP_INPUT_PRIORITY_DROPINS: &[(&str, &str)] = &[
     (
         "org.gnome.Shell@.service.d",
-        "CPUWeight=500\nIOWeight=500\nMemoryLow=512M\n",
+        "CPUWeight=500\nIOWeight=500\nMemoryMin=200M\nMemoryLow=512M\n",
     ),
     (
         "lnxmac.service.d",
-        "CPUWeight=500\nIOWeight=500\nMemoryLow=32M\n",
+        "Slice=session.slice\nCPUWeight=500\nIOWeight=500\nMemoryMin=16M\nMemoryLow=32M\n",
     ),
     (
         "nippled.service.d",
-        "CPUWeight=500\nIOWeight=500\nMemoryLow=32M\n",
+        "Slice=session.slice\nCPUWeight=500\nIOWeight=500\nMemoryMin=16M\nMemoryLow=32M\n",
     ),
 ];
 
@@ -121,6 +136,13 @@ pub struct Systemd {
     steamos_session_select_bin: PathBuf,
     vt_issue_dir: PathBuf,
     zram_generator_bin: PathBuf,
+    uresourced_conf: PathBuf,
+    thp_defrag_sysfs: PathBuf,
+    tmpfiles_dir: PathBuf,
+    swap_dir: PathBuf,
+    mkswap_bin: PathBuf,
+    swap_size_bytes: u64,
+    min_free_bytes_for_swap: u64,
     user: String,
     home_dir: PathBuf,
     uid: u32,
@@ -159,6 +181,13 @@ impl Systemd {
             steamos_session_select_bin: PathBuf::from(DEFAULT_STEAMOS_SESSION_SELECT_BIN),
             vt_issue_dir: PathBuf::from(DEFAULT_VT_ISSUE_DIR),
             zram_generator_bin: PathBuf::from(DEFAULT_ZRAM_GENERATOR_BIN),
+            uresourced_conf: PathBuf::from(DEFAULT_URESOURCED_CONF),
+            thp_defrag_sysfs: PathBuf::from(DEFAULT_THP_DEFRAG_SYSFS),
+            tmpfiles_dir: PathBuf::from(DEFAULT_TMPFILES_DIR),
+            swap_dir: PathBuf::from(emergency_swap::DEFAULT_SWAP_DIR),
+            mkswap_bin: PathBuf::from("mkswap"),
+            swap_size_bytes: emergency_swap::DEFAULT_SWAP_SIZE_BYTES,
+            min_free_bytes_for_swap: emergency_swap::DEFAULT_MIN_FREE_BYTES,
             user,
             home_dir,
             uid,
@@ -183,6 +212,13 @@ impl Systemd {
             steamos_session_select_bin: etc.join("usr-local-bin/steamos-session-select"),
             vt_issue_dir: etc.join("bareland-vt"),
             zram_generator_bin: etc.join("no-zram-generator"),
+            uresourced_conf: etc.join("no-uresourced.conf"),
+            thp_defrag_sysfs: etc.join("no-thp-defrag"),
+            tmpfiles_dir: etc.join("tmpfiles.d"),
+            swap_dir: etc.join("var-swap"),
+            mkswap_bin: etc.join("no-mkswap"),
+            swap_size_bytes: 4096,
+            min_free_bytes_for_swap: 0,
             local_bin_dir: etc.join("local-bin"),
             system_bin_dir: etc.join("usr-local-bin"),
             systemd_etc_dir: etc,
@@ -226,9 +262,42 @@ impl Systemd {
         self
     }
 
-    /// Configures a test `zram-generator` binary path for `zram-16g` tests.
+    /// Configures a test `zram-generator` binary path for `zram-zstd` tests.
     pub fn with_zram_generator(mut self, bin: impl Into<PathBuf>) -> Self {
         self.zram_generator_bin = bin.into();
+        self
+    }
+
+    /// Configures a test `/etc/uresourced.conf` path for `desktop-input-priority` tests.
+    pub fn with_uresourced_conf(mut self, path: impl Into<PathBuf>) -> Self {
+        self.uresourced_conf = path.into();
+        self
+    }
+
+    /// Configures test sysfs and tmpfiles.d paths for `thp-defrag-defer` tests.
+    pub fn with_thp_defrag_env(
+        mut self,
+        sysfs_path: impl Into<PathBuf>,
+        tmpfiles_dir: impl Into<PathBuf>,
+    ) -> Self {
+        self.thp_defrag_sysfs = sysfs_path.into();
+        self.tmpfiles_dir = tmpfiles_dir.into();
+        self
+    }
+
+    /// Configures isolated swap path, `mkswap` binary, size, and free-space guard for
+    /// `nvme-emergency-swap` tests.
+    pub fn with_emergency_swap_env(
+        mut self,
+        swap_dir: impl Into<PathBuf>,
+        mkswap_bin: impl Into<PathBuf>,
+        swap_size_bytes: u64,
+        min_free_bytes: u64,
+    ) -> Self {
+        self.swap_dir = swap_dir.into();
+        self.mkswap_bin = mkswap_bin.into();
+        self.swap_size_bytes = swap_size_bytes;
+        self.min_free_bytes_for_swap = min_free_bytes;
         self
     }
 
@@ -237,12 +306,14 @@ impl Systemd {
         self.systemd_etc_dir.join(ZRAM_GENERATOR_CONF)
     }
 
-    /// Expected contents of `/etc/systemd/zram-generator.conf` for `zram-16g`.
+    /// Expected contents of `/etc/systemd/zram-generator.conf` for `zram-zstd`.
     pub fn zram_generator_conf_contents(&self) -> String {
-        format!("{CONF_HEADER}\n[zram0]\nzram-size = min(ram / 2, 16384)\n")
+        format!(
+            "{CONF_HEADER}\n[zram0]\nzram-size = ram\ncompression-algorithm = zstd\nswap-priority = 100\n"
+        )
     }
 
-    /// Path to a user service drop-in under `/etc/systemd/user/<unit_dir>/99-lnxmaster.conf`.
+    /// Path to `/etc/systemd/user/<unit_dir>/99-lnxmaster.conf`.
     pub fn desktop_input_priority_dropin(&self, unit_dir: &str) -> PathBuf {
         self.systemd_etc_dir
             .join("user")
@@ -253,6 +324,107 @@ impl Systemd {
     /// Expected contents of a `desktop-input-priority` user service drop-in.
     pub fn desktop_input_priority_contents(&self, body: &str) -> String {
         format!("{CONF_HEADER}\n[Service]\n{body}")
+    }
+
+    /// Path to `/etc/uresourced.conf` (or its test override).
+    pub fn uresourced_conf(&self) -> &Path {
+        &self.uresourced_conf
+    }
+
+    /// Path to a stale runtime control drop-in under `/etc/systemd/system.control/user.slice.d`.
+    pub fn stale_user_slice_control_file(&self, name: &str) -> PathBuf {
+        self.systemd_etc_dir
+            .join("system.control")
+            .join("user.slice.d")
+            .join(name)
+    }
+
+    fn reload_user_daemon_best_effort(&self) {
+        let _ = Command::new(&self.systemctl_bin)
+            .args(["--user", "daemon-reload"])
+            .output();
+    }
+
+    /// Path to `/etc/tmpfiles.d/99-lnxmaster-thp.conf`.
+    pub fn thp_defrag_tmpfiles_path(&self) -> PathBuf {
+        self.tmpfiles_dir.join(THP_TMPFILES_NAME)
+    }
+
+    /// Expected contents of `/etc/tmpfiles.d/99-lnxmaster-thp.conf`.
+    pub fn thp_defrag_tmpfiles_contents(&self) -> String {
+        format!("{CONF_HEADER}\nw {DEFAULT_THP_DEFRAG_SYSFS} - - - - defer\n")
+    }
+
+    fn apply_thp_defrag(&self, enable: bool) -> Result<()> {
+        let tmpfiles_path = self.thp_defrag_tmpfiles_path();
+        let mode = if enable { "defer" } else { "madvise" };
+        let sysfs_value = format!("{mode}\n");
+
+        let direct_res = if enable {
+            let dir = tmpfiles_path
+                .parent()
+                .ok_or_else(|| Error(format!("invalid path: {}", tmpfiles_path.display())))?;
+            write_file_direct(dir, &tmpfiles_path, &self.thp_defrag_tmpfiles_contents())
+                .and_then(|()| fs::write(&self.thp_defrag_sysfs, &sysfs_value))
+        } else {
+            match fs::remove_file(&tmpfiles_path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err),
+            }
+            .and_then(|()| fs::write(&self.thp_defrag_sysfs, &sysfs_value))
+        };
+
+        match direct_res {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
+                let status = if enable {
+                    let dir = tmpfiles_path.parent().ok_or_else(|| {
+                        Error(format!("invalid path: {}", tmpfiles_path.display()))
+                    })?;
+                    Command::new("sudo")
+                        .args([
+                            "--",
+                            "sh",
+                            "-c",
+                            "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && printf '%s' \"$4\" > \"$5\"",
+                            "_",
+                        ])
+                        .arg(dir)
+                        .arg(&tmpfiles_path)
+                        .arg(self.thp_defrag_tmpfiles_contents())
+                        .arg(&sysfs_value)
+                        .arg(&self.thp_defrag_sysfs)
+                        .stdin(Stdio::inherit())
+                        .stdout(Stdio::inherit())
+                        .stderr(Stdio::inherit())
+                        .status()
+                } else {
+                    Command::new("sudo")
+                        .args([
+                            "--",
+                            "sh",
+                            "-c",
+                            "rm -f -- \"$1\" && printf '%s' \"$2\" > \"$3\"",
+                            "_",
+                        ])
+                        .arg(&tmpfiles_path)
+                        .arg(&sysfs_value)
+                        .arg(&self.thp_defrag_sysfs)
+                        .stdin(Stdio::inherit())
+                        .stdout(Stdio::inherit())
+                        .stderr(Stdio::inherit())
+                        .status()
+                }
+                .map_err(|e| Error(format!("failed to run sudo: {e}")))?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(Error(format!("sudo exited with {status}")))
+                }
+            }
+            Err(err) => Err(Error(format!("failed to update thp-defrag-defer: {err}"))),
+        }
     }
 
     pub fn system_conf_dropin(&self) -> PathBuf {
@@ -1237,8 +1409,14 @@ impl Prefs for Systemd {
         if key == "vt-placeholders" && !self.unit_installed(GETTY_TEMPLATE_UNIT) {
             return Some("getty@.service not installed".into());
         }
-        if key == "zram-16g" && !self.zram_generator_bin.exists() {
+        if key == "zram-zstd" && !self.zram_generator_bin.exists() {
             return Some("zram-generator not installed".into());
+        }
+        if key == "nvme-emergency-swap" {
+            return self.emergency_swap_skip_reason();
+        }
+        if key == "thp-defrag-defer" && !self.thp_defrag_sysfs.is_file() {
+            return Some("transparent_hugepage/defrag not available".into());
         }
         None
     }
@@ -1342,10 +1520,11 @@ impl Prefs for Systemd {
                 }
                 Ok(Some(Value::Bool(all_ok)))
             }
-            "zram-16g" => Ok(Some(Value::Bool(
+            "zram-zstd" => Ok(Some(Value::Bool(
                 read_optional_file(&self.zram_generator_conf())?
                     == self.zram_generator_conf_contents(),
             ))),
+            "nvme-emergency-swap" => Ok(Some(Value::Bool(self.emergency_swap_ready()?))),
             "desktop-input-priority" => {
                 let mut all_ok = true;
                 for &(dir, body) in DESKTOP_INPUT_PRIORITY_DROPINS {
@@ -1356,7 +1535,26 @@ impl Prefs for Systemd {
                         break;
                     }
                 }
+                if all_ok {
+                    for &name in STALE_USER_SLICE_CONTROL_FILES {
+                        if self.stale_user_slice_control_file(name).exists() {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if all_ok && self.uresourced_conf.exists() {
+                    let contents = read_optional_file(&self.uresourced_conf)?;
+                    all_ok = uresourced_conf_ok(&contents);
+                }
                 Ok(Some(Value::Bool(all_ok)))
+            }
+            "thp-defrag-defer" => {
+                let sysfs_raw = read_optional_file(&self.thp_defrag_sysfs)?;
+                let live_ok = parse_thp_defrag_active(&sysfs_raw).as_deref() == Some("defer");
+                let conf_ok = read_optional_file(&self.thp_defrag_tmpfiles_path())?
+                    == self.thp_defrag_tmpfiles_contents();
+                Ok(Some(Value::Bool(live_ok && conf_ok)))
             }
             other => Err(Error(format!("unsupported systemd key: {other}"))),
         }
@@ -1431,27 +1629,61 @@ impl Prefs for Systemd {
             ("vt-placeholders", Value::Bool(true)) => {
                 self.apply_vt_placeholders()?;
             }
-            ("zram-16g", Value::Bool(true)) => {
+            ("zram-zstd", Value::Bool(true)) => {
                 self.write_dropin_and_reload(
                     &self.zram_generator_conf(),
                     &self.zram_generator_conf_contents(),
                 )?;
             }
-            ("zram-16g", Value::Bool(false)) => {
+            ("zram-zstd", Value::Bool(false)) => {
                 self.remove_dropin_and_reload(&self.zram_generator_conf())?;
+            }
+            ("nvme-emergency-swap", Value::Bool(true)) => {
+                self.apply_emergency_swap()?;
+            }
+            ("nvme-emergency-swap", Value::Bool(false)) => {
+                self.remove_emergency_swap()?;
             }
             ("desktop-input-priority", Value::Bool(true)) => {
                 for &(dir, body) in DESKTOP_INPUT_PRIORITY_DROPINS {
-                    self.write_dropin_and_reload(
-                        &self.desktop_input_priority_dropin(dir),
-                        &self.desktop_input_priority_contents(body),
-                    )?;
+                    let path = self.desktop_input_priority_dropin(dir);
+                    let expected = self.desktop_input_priority_contents(body);
+                    if read_optional_file(&path)? != expected {
+                        self.write_dropin_and_reload(&path, &expected)?;
+                    }
                 }
+                let mut removed_stale = false;
+                for &name in STALE_USER_SLICE_CONTROL_FILES {
+                    let path = self.stale_user_slice_control_file(name);
+                    if path.exists() {
+                        self.remove_dropin_and_reload(&path)?;
+                        removed_stale = true;
+                    }
+                }
+                if self.uresourced_conf.exists() {
+                    let existing = read_optional_file(&self.uresourced_conf)?;
+                    if !uresourced_conf_ok(&existing) {
+                        let updated = apply_uresourced_conf(&existing);
+                        self.write_dropin_reload_and_action(
+                            &self.uresourced_conf,
+                            &updated,
+                            "restart",
+                            URESOURCED_UNIT,
+                        )?;
+                    } else if removed_stale {
+                        self.run_systemctl(&["restart", URESOURCED_UNIT])?;
+                    }
+                }
+                self.reload_user_daemon_best_effort();
             }
             ("desktop-input-priority", Value::Bool(false)) => {
                 for &(dir, _) in DESKTOP_INPUT_PRIORITY_DROPINS {
                     self.remove_dropin_and_reload(&self.desktop_input_priority_dropin(dir))?;
                 }
+                self.reload_user_daemon_best_effort();
+            }
+            ("thp-defrag-defer", Value::Bool(enable)) => {
+                self.apply_thp_defrag(*enable)?;
             }
             (other, val) => {
                 return Err(Error(format!("unsupported systemd write {other} = {val}")));
@@ -1631,6 +1863,61 @@ pub fn upsert_ini_key(existing: &str, section: &str, key: &str, value: &str) -> 
     result
 }
 
+/// Reads the trimmed value for `key` inside `[section]`, ignoring `#`/`;` comments.
+pub fn parse_ini_key(contents: &str, section: &str, key: &str) -> Option<String> {
+    let section_header = format!("[{section}]");
+    let mut in_section = false;
+
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed == section_header;
+            continue;
+        }
+        if !in_section || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == key
+        {
+            return Some(v.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// Returns true when `contents` contains all `URESOURCED_MEMORY_SETTINGS` values.
+pub fn uresourced_conf_ok(contents: &str) -> bool {
+    URESOURCED_MEMORY_SETTINGS
+        .iter()
+        .all(|&(section, key, val)| parse_ini_key(contents, section, key).as_deref() == Some(val))
+}
+
+/// Applies all `URESOURCED_MEMORY_SETTINGS` to an existing `uresourced.conf` string.
+pub fn apply_uresourced_conf(existing: &str) -> String {
+    URESOURCED_MEMORY_SETTINGS
+        .iter()
+        .fold(existing.to_owned(), |acc, &(section, key, val)| {
+            upsert_ini_key(&acc, section, key, val)
+        })
+}
+
+/// Parses the active choice from `/sys/kernel/mm/transparent_hugepage/defrag`.
+pub fn parse_thp_defrag_active(raw: &str) -> Option<String> {
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    for tok in &tokens {
+        if let Some(inner) = tok.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+            && !inner.is_empty()
+        {
+            return Some(inner.to_owned());
+        }
+    }
+    if tokens.len() == 1 && !tokens[0].contains(['[', ']']) {
+        return Some(tokens[0].to_owned());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1665,5 +1952,74 @@ mod tests {
             updated,
             "# Managed by lnxmaster\n[Manager]\nDefaultTimeoutStopSec=15s\nRebootWatchdogSec=30s\n[Other]\nFoo=bar\n"
         );
+    }
+
+    #[test]
+    fn uresourced_ini_helpers_parse_apply_and_verify() {
+        let fedora_default = "\
+[Global]
+MaxMemoryMin=10%
+#MaxMemoryLow=0
+
+[ActiveUser]
+MemoryMin=250M
+#MemoryLow=0M
+IOWeight=500
+CPUWeight=500
+
+[SessionSlice]
+#MemoryMin=250M
+#MemoryLow=0M
+
+[AppBoost]
+ActiveCPUWeight=300
+";
+        assert_eq!(
+            parse_ini_key(fedora_default, "Global", "MaxMemoryMin").as_deref(),
+            Some("10%")
+        );
+        assert_eq!(
+            parse_ini_key(fedora_default, "Global", "MaxMemoryLow"),
+            None
+        );
+        assert!(!uresourced_conf_ok(fedora_default));
+
+        let updated = apply_uresourced_conf(fedora_default);
+        assert!(uresourced_conf_ok(&updated));
+        assert_eq!(
+            parse_ini_key(&updated, "Global", "MaxMemoryLow").as_deref(),
+            Some("10%")
+        );
+        assert_eq!(
+            parse_ini_key(&updated, "ActiveUser", "MemoryLow").as_deref(),
+            Some("640M")
+        );
+        assert_eq!(
+            parse_ini_key(&updated, "SessionSlice", "MemoryMin").as_deref(),
+            Some("250M")
+        );
+        assert_eq!(
+            parse_ini_key(&updated, "SessionSlice", "MemoryLow").as_deref(),
+            Some("640M")
+        );
+        assert_eq!(
+            parse_ini_key(&updated, "AppBoost", "ActiveCPUWeight").as_deref(),
+            Some("300")
+        );
+        assert_eq!(apply_uresourced_conf(&updated), updated);
+    }
+
+    #[test]
+    fn parses_thp_defrag_sysfs_active_token() {
+        assert_eq!(
+            parse_thp_defrag_active("always defer defer+madvise [madvise] never\n").as_deref(),
+            Some("madvise")
+        );
+        assert_eq!(
+            parse_thp_defrag_active("always [defer] defer+madvise madvise never\n").as_deref(),
+            Some("defer")
+        );
+        assert_eq!(parse_thp_defrag_active("defer\n").as_deref(), Some("defer"));
+        assert_eq!(parse_thp_defrag_active(""), None);
     }
 }

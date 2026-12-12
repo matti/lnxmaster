@@ -745,8 +745,8 @@ esac
 }
 
 #[test]
-fn zram_16g_skips_writes_and_reverts() {
-    let dir = TempDir::new("zram-16g");
+fn zram_zstd_skips_writes_and_reverts() {
+    let dir = TempDir::new("zram-zstd");
     let etc = dir.0.join("etc/systemd");
     let systemctl = dir.0.join("systemctl");
     let log = dir.0.join("writes");
@@ -759,7 +759,7 @@ fn zram_16g_skips_writes_and_reverts() {
 
     let setting = lnxmaster::settings::SETTINGS
         .iter()
-        .find(|s| s.key == "zram-16g")
+        .find(|s| s.key == "zram-zstd")
         .unwrap();
     let settings = std::slice::from_ref(setting);
 
@@ -782,7 +782,7 @@ fn zram_16g_skips_writes_and_reverts() {
     assert!(matches!(applied.entries[0].status, Status::Changed));
     assert_eq!(
         fs::read_to_string(&conf).unwrap(),
-        "# Managed by lnxmaster\n[zram0]\nzram-size = min(ram / 2, 16384)\n"
+        "# Managed by lnxmaster\n[zram0]\nzram-size = ram\ncompression-algorithm = zstd\nswap-priority = 100\n"
     );
 
     let repeat = apply(&mut sd, settings, Mode::Apply);
@@ -793,6 +793,139 @@ fn zram_16g_skips_writes_and_reverts() {
     let reverted = apply(&mut sd, std::slice::from_ref(&disable), Mode::Apply);
     assert!(matches!(reverted.entries[0].status, Status::Changed));
     assert!(!conf.exists());
+}
+
+#[test]
+fn nvme_emergency_swap_skips_writes_reloads_and_reverts() {
+    let dir = TempDir::new("nvme-emergency-swap");
+    let etc = dir.0.join("etc/systemd");
+    let swap_dir = dir.0.join("var-swap");
+    let state_dir = dir.0.join("state");
+    let log = dir.0.join("writes");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::write(state_dir.join("enabled"), "disabled\n").unwrap();
+    fs::write(state_dir.join("active"), "inactive\n").unwrap();
+
+    let systemctl = dir.0.join("systemctl");
+    fs::write(
+        &systemctl,
+        format!(
+            r#"#!/bin/sh
+set -eu
+STATE="{state}"
+LOG="{log}"
+case "$1" in
+  --version)
+    echo "systemd 259"
+    ;;
+  is-enabled)
+    cat "$STATE/enabled"
+    [ "$(cat "$STATE/enabled")" = "enabled" ]
+    ;;
+  show)
+    cat "$STATE/active"
+    ;;
+  daemon-reload)
+    echo "daemon-reload" >> "$LOG"
+    ;;
+  enable)
+    echo "$*" >> "$LOG"
+    echo "enabled" > "$STATE/enabled"
+    echo "active" > "$STATE/active"
+    ;;
+  disable)
+    echo "$*" >> "$LOG"
+    echo "disabled" > "$STATE/enabled"
+    echo "inactive" > "$STATE/active"
+    ;;
+  *)
+    echo "unexpected systemctl args: $*" >&2
+    exit 1
+    ;;
+esac
+"#,
+            state = state_dir.display(),
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == "nvme-emergency-swap")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    // Skipped when mkswap is not installed.
+    let mut sd_no_mkswap = Systemd::with_test_env(&etc, &systemctl);
+    let skipped_mkswap = apply(&mut sd_no_mkswap, settings, Mode::DryRun);
+    assert_eq!(
+        skipped_mkswap.entries[0].status,
+        Status::Skipped("mkswap not installed".into())
+    );
+
+    // Fake mkswap binary.
+    let mkswap = dir.0.join("mkswap");
+    fs::write(&mkswap, "#!/bin/sh\necho 'mkswap fake'\n").unwrap();
+    fs::set_permissions(&mkswap, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Skipped when free space is below min_free_bytes guard.
+    let mut sd_low_space = Systemd::with_test_env(&etc, &systemctl).with_emergency_swap_env(
+        &swap_dir,
+        &mkswap,
+        4096,
+        u64::MAX,
+    );
+    let skipped_space = apply(&mut sd_low_space, settings, Mode::DryRun);
+    assert!(matches!(
+        skipped_space.entries[0].status,
+        Status::Skipped(_)
+    ));
+
+    // DryRun reports WouldChange without creating swapfile or unit file.
+    let mut sd = Systemd::with_test_env(&etc, &systemctl)
+        .with_emergency_swap_env(&swap_dir, &mkswap, 4096, 0);
+    let unit_path = sd.emergency_swap_unit_path();
+    let swapfile_path = sd.emergency_swap_file_path();
+
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!unit_path.exists());
+    assert!(!swapfile_path.exists());
+
+    // Apply creates swapfile (0600, 4096 bytes) and unit (Priority=10), reloads, enables now.
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert!(!applied.has_failures(), "{:?}", applied.entries);
+    assert_eq!(applied.entries[0].status, Status::Changed);
+
+    let meta = fs::metadata(&swapfile_path).unwrap();
+    assert_eq!(meta.len(), 4096);
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+
+    let unit_text = fs::read_to_string(&unit_path).unwrap();
+    assert!(unit_text.contains("Priority=10"));
+    assert!(unit_text.contains(&format!("What={}", swapfile_path.display())));
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "daemon-reload\nenable --now var-swap-swapfile.swap\n"
+    );
+
+    // Repeat is idempotent.
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert_eq!(repeat.entries[0].status, Status::Unchanged);
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "daemon-reload\nenable --now var-swap-swapfile.swap\n"
+    );
+
+    // Revert disables unit and removes both unit and swapfile.
+    let mut disable = setting.clone();
+    disable.value = Value::Bool(false);
+    let reverted = apply(&mut sd, std::slice::from_ref(&disable), Mode::Apply);
+    assert_eq!(reverted.entries[0].status, Status::Changed);
+    assert!(!unit_path.exists());
+    assert!(!swapfile_path.exists());
 }
 
 #[test]
@@ -829,13 +962,16 @@ fn desktop_input_priority_writes_reloads_and_reverts() {
     let shell_text = fs::read_to_string(&shell_dropin).unwrap();
     assert!(shell_text.contains("CPUWeight=500"));
     assert!(shell_text.contains("IOWeight=500"));
+    assert!(shell_text.contains("MemoryMin=200M"));
     assert!(shell_text.contains("MemoryLow=512M"));
     assert!(!shell_text.contains("Nice="));
 
     for path in [&lnxmac_dropin, &nippled_dropin] {
         let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("Slice=session.slice"));
         assert!(text.contains("CPUWeight=500"));
         assert!(text.contains("IOWeight=500"));
+        assert!(text.contains("MemoryMin=16M"));
         assert!(text.contains("MemoryLow=32M"));
         assert!(!text.contains("Nice="));
     }
@@ -850,6 +986,94 @@ fn desktop_input_priority_writes_reloads_and_reverts() {
     assert!(!shell_dropin.exists());
     assert!(!lnxmac_dropin.exists());
     assert!(!nippled_dropin.exists());
+}
+
+#[test]
+fn desktop_input_priority_fixes_uresourced_and_removes_stale_controls() {
+    let dir = TempDir::new("desktop-input-priority-uresourced");
+    let etc = dir.0.join("etc/systemd");
+    let uresourced_conf = dir.0.join("etc/uresourced.conf");
+    let systemctl = dir.0.join("systemctl");
+    let log = dir.0.join("writes");
+    fs::create_dir_all(uresourced_conf.parent().unwrap()).unwrap();
+    fs::write(
+        &uresourced_conf,
+        "\
+[Global]
+MaxMemoryMin=10%
+#MaxMemoryLow=0
+
+[ActiveUser]
+MemoryMin=250M
+#MemoryLow=0M
+IOWeight=500
+CPUWeight=500
+
+[SessionSlice]
+#MemoryMin=250M
+#MemoryLow=0M
+
+[AppBoost]
+ActiveCPUWeight=300
+",
+    )
+    .unwrap();
+    fs::write(
+        &systemctl,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut sd = Systemd::with_test_env(&etc, &systemctl).with_uresourced_conf(&uresourced_conf);
+    let stale_min = sd.stale_user_slice_control_file("50-MemoryMin.conf");
+    let stale_low = sd.stale_user_slice_control_file("50-MemoryLow.conf");
+    fs::create_dir_all(stale_min.parent().unwrap()).unwrap();
+    fs::write(&stale_min, "[Slice]\nMemoryMin=0\n").unwrap();
+    fs::write(&stale_low, "[Slice]\nMemoryLow=0\n").unwrap();
+
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == "desktop-input-priority")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert!(matches!(dry.entries[0].status, Status::WouldChange));
+    assert!(stale_min.exists());
+    assert!(stale_low.exists());
+    assert!(!lnxmaster::prefs::systemd::uresourced_conf_ok(
+        &fs::read_to_string(&uresourced_conf).unwrap()
+    ));
+
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(applied.entries[0].status, Status::Changed));
+    assert!(!stale_min.exists());
+    assert!(!stale_low.exists());
+
+    let updated_conf = fs::read_to_string(&uresourced_conf).unwrap();
+    assert!(lnxmaster::prefs::systemd::uresourced_conf_ok(&updated_conf));
+    assert!(updated_conf.contains("[AppBoost]\nActiveCPUWeight=300"));
+
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.contains("restart uresourced.service"));
+    assert!(calls.contains("--user daemon-reload"));
+
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(repeat.entries[0].status, Status::Unchanged));
+
+    // If only a stale user.slice.d file reappears while uresourced.conf is already valid,
+    // applying must delete it and still restart uresourced.service.
+    fs::write(&log, "").unwrap();
+    fs::write(&stale_min, "[Slice]\nMemoryMin=0\n").unwrap();
+    let cleaned = apply(&mut sd, settings, Mode::Apply);
+    assert!(matches!(cleaned.entries[0].status, Status::Changed));
+    assert!(!stale_min.exists());
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("restart uresourced.service")
+    );
 }
 
 #[test]
@@ -990,4 +1214,54 @@ esac
         fs::read_to_string(&restarts).unwrap(),
         "restart fprintd.service\ntry-restart fprintd.service\n"
     );
+}
+
+#[test]
+fn thp_defrag_defer_skips_applies_and_reverts() {
+    let dir = TempDir::new("thp-defrag-defer");
+    let etc = dir.0.join("etc/systemd");
+    let systemctl = dir.0.join("systemctl");
+    fs::write(&systemctl, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == "thp-defrag-defer")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    let mut sd_absent = Systemd::with_test_env(&etc, &systemctl);
+    let skipped = apply(&mut sd_absent, settings, Mode::Apply);
+    assert_eq!(
+        skipped.entries[0].status,
+        Status::Skipped("transparent_hugepage/defrag not available".into())
+    );
+
+    let sysfs = dir.0.join("sys/kernel/mm/transparent_hugepage/defrag");
+    let tmpfiles = dir.0.join("etc/tmpfiles.d");
+    fs::create_dir_all(sysfs.parent().unwrap()).unwrap();
+    fs::write(&sysfs, "always defer defer+madvise [madvise] never\n").unwrap();
+
+    let mut sd = Systemd::with_test_env(&etc, &systemctl).with_thp_defrag_env(&sysfs, &tmpfiles);
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!sd.thp_defrag_tmpfiles_path().exists());
+
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert_eq!(applied.entries[0].status, Status::Changed);
+    assert_eq!(fs::read_to_string(&sysfs).unwrap(), "defer\n");
+    assert_eq!(
+        fs::read_to_string(sd.thp_defrag_tmpfiles_path()).unwrap(),
+        "# Managed by lnxmaster\nw /sys/kernel/mm/transparent_hugepage/defrag - - - - defer\n"
+    );
+
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert_eq!(repeat.entries[0].status, Status::Unchanged);
+
+    let mut disable = setting.clone();
+    disable.value = Value::Bool(false);
+    let reverted = apply(&mut sd, std::slice::from_ref(&disable), Mode::Apply);
+    assert_eq!(reverted.entries[0].status, Status::Changed);
+    assert!(!sd.thp_defrag_tmpfiles_path().exists());
+    assert_eq!(fs::read_to_string(&sysfs).unwrap(), "madvise\n");
 }

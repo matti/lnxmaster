@@ -8,7 +8,8 @@ pub mod fedora_codecs;
 pub mod firewall;
 pub mod flatpak;
 pub mod groups;
-mod gsettings;
+pub mod gsettings;
+pub mod local_mail;
 #[cfg(test)]
 pub mod memory;
 pub mod modprobe;
@@ -25,6 +26,7 @@ pub use firewall::Firewall;
 pub use flatpak::Flatpak;
 pub use groups::Groups;
 pub use gsettings::GSettings;
+pub use local_mail::LocalMail;
 pub use modprobe::Modprobe;
 pub use pam::Pam;
 pub use startup::Startup;
@@ -36,8 +38,8 @@ pub use vconsole::Vconsole;
 use crate::error::Result;
 use crate::settings::{
     DISPLAY_SCHEMA, FEDORA_CODECS_SCHEMA, FIREWALL_SCHEMA, FLATPAK_SCHEMA, GROUPS_SCHEMA,
-    MODPROBE_SCHEMA, PAM_SCHEMA, STARTUP_SCHEMA, SYSCTL_SCHEMA, SYSTEMD_SCHEMA, UDEV_SCHEMA,
-    VCONSOLE_SCHEMA,
+    LOCAL_MAIL_SCHEMA, MODPROBE_SCHEMA, PAM_SCHEMA, STARTUP_SCHEMA, SYSCTL_SCHEMA, SYSTEMD_SCHEMA,
+    UDEV_SCHEMA, VCONSOLE_SCHEMA,
 };
 use crate::value::Value;
 
@@ -70,6 +72,7 @@ pub struct SystemPrefs {
     startup: Startup,
     display: Display,
     pam: Pam,
+    local_mail: LocalMail,
 }
 
 impl SystemPrefs {
@@ -88,6 +91,7 @@ impl SystemPrefs {
             startup: Startup::new(),
             display: Display::new(),
             pam: Pam::new(),
+            local_mail: LocalMail::new(),
         }
     }
 
@@ -106,6 +110,7 @@ impl SystemPrefs {
         startup: Startup,
         display: Display,
         pam: Pam,
+        local_mail: LocalMail,
     ) -> Self {
         Self {
             gsettings,
@@ -121,6 +126,7 @@ impl SystemPrefs {
             startup,
             display,
             pam,
+            local_mail,
         }
     }
 }
@@ -140,6 +146,7 @@ impl Prefs for SystemPrefs {
             STARTUP_SCHEMA => self.startup.skip_reason(schema, key),
             DISPLAY_SCHEMA => self.display.skip_reason(schema, key),
             PAM_SCHEMA => self.pam.skip_reason(schema, key),
+            LOCAL_MAIL_SCHEMA => self.local_mail.skip_reason(schema, key),
             _ => self.gsettings.skip_reason(schema, key),
         }
     }
@@ -158,6 +165,7 @@ impl Prefs for SystemPrefs {
             STARTUP_SCHEMA => self.startup.read(schema, key),
             DISPLAY_SCHEMA => self.display.read(schema, key),
             PAM_SCHEMA => self.pam.read(schema, key),
+            LOCAL_MAIL_SCHEMA => self.local_mail.read(schema, key),
             _ => self.gsettings.read(schema, key),
         }
     }
@@ -176,6 +184,7 @@ impl Prefs for SystemPrefs {
             STARTUP_SCHEMA => self.startup.write(schema, key, value),
             DISPLAY_SCHEMA => self.display.write(schema, key, value),
             PAM_SCHEMA => self.pam.write(schema, key, value),
+            LOCAL_MAIL_SCHEMA => self.local_mail.write(schema, key, value),
             _ => self.gsettings.write(schema, key, value),
         }
     }

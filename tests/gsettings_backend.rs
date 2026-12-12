@@ -3,8 +3,8 @@
 
 use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{
-    Display, FedoraCodecs, Firewall, Flatpak, GSettings, Groups, Modprobe, Pam, Prefs, Startup,
-    Sysctl, SystemPrefs, Systemd, Udev, Vconsole,
+    Display, FedoraCodecs, Firewall, Flatpak, GSettings, Groups, LocalMail, Modprobe, Pam, Prefs,
+    Startup, Sysctl, SystemPrefs, Systemd, Udev, Vconsole,
 };
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
@@ -50,6 +50,8 @@ fn system_backends_round_trip_and_idempotency() {
     fs::write(&page_cluster_path, "3\n").expect("seed fake page-cluster value");
     let watermark_path = proc_sys.join("vm/watermark_boost_factor");
     fs::write(&watermark_path, "15000\n").expect("seed fake watermark_boost_factor value");
+    let watermark_scale_path = proc_sys.join("vm/watermark_scale_factor");
+    fs::write(&watermark_scale_path, "10\n").expect("seed fake watermark_scale_factor value");
     let swappiness_path = proc_sys.join("vm/swappiness");
     fs::write(&swappiness_path, "60\n").expect("seed fake swappiness value");
     let cc_path = proc_sys.join("net/ipv4/tcp_congestion_control");
@@ -102,6 +104,18 @@ fn system_backends_round_trip_and_idempotency() {
             dir.0.join("no-pam.d"),
             vec![dir.0.join("no-security")],
             dir.0.join("no-echo"),
+        ),
+        LocalMail::with_test_env(
+            &os_release,
+            dir.0.join("no-ostree"),
+            dir.0.join("no-rpm"),
+            dir.0.join("no-dnf"),
+            dir.0.join("no-smtpd"),
+            dir.0.join("no-systemctl"),
+            dir.0.join("smtpd.conf"),
+            dir.0.join("aliases"),
+            dir.0.join("no-zsh-custom"),
+            "testuser",
         ),
     );
 
@@ -260,6 +274,12 @@ fn system_backends_round_trip_and_idempotency() {
         Some(Value::Uint(0))
     );
     assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "vm.watermark_scale_factor")
+            .unwrap(),
+        Some(Value::Uint(150))
+    );
+    assert_eq!(
         prefs.read(SYSCTL_SCHEMA, "vm.swappiness").unwrap(),
         Some(Value::Uint(10))
     );
@@ -283,7 +303,7 @@ fn system_backends_round_trip_and_idempotency() {
     );
     assert_eq!(
         fs::read_to_string(sysctl_d.join("99-lnxmaster.conf")).unwrap(),
-        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\nvm.page-cluster = 0\nvm.watermark_boost_factor = 0\nvm.swappiness = 10\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.conf.default.rp_filter = 2\nnet.core.netdev_max_backlog = 16384\n"
+        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\nvm.page-cluster = 0\nvm.watermark_boost_factor = 0\nvm.watermark_scale_factor = 150\nvm.swappiness = 10\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.conf.default.rp_filter = 2\nnet.core.netdev_max_backlog = 16384\n"
     );
 
     // Running again is a no-op: every applicable entry is unchanged, non-applicable entries stay skipped.

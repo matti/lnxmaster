@@ -77,6 +77,14 @@ pub const STARTUP_APPS: &[StartupApp] = &[
         extra_args: "",
     },
     StartupApp {
+        key: "vesktop",
+        name: "Vesktop",
+        app_id: "dev.vencord.Vesktop",
+        desktop_id: "dev.vencord.Vesktop.desktop",
+        wm_classes: &["dev.vencord.Vesktop", "vesktop"],
+        extra_args: "",
+    },
+    StartupApp {
         key: "shotteri",
         name: "Shotteri",
         app_id: "software.finerthings.Shotteri",

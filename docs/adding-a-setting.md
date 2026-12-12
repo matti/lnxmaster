@@ -34,8 +34,8 @@ Fields:
   for supplementary user groups in `/etc/group`, `UDEV_SCHEMA` (`"udev"`)
   for hardware-gated udev rules, `FIREWALL_SCHEMA` (`"firewall"`) for `firewalld`,
   `FLATPAK_SCHEMA` (`"flatpak"`) for Flatpak remotes, `FEDORA_CODECS_SCHEMA` (`"fedora-codecs"`)
-  for Fedora multimedia codecs, or `STARTUP_SCHEMA` (`"startup"`) for login autostart apps and
-  workspace placement.
+  for Fedora multimedia codecs, `LOCAL_MAIL_SCHEMA` (`"local-mail"`) for local Unix mail, or
+  `STARTUP_SCHEMA` (`"startup"`) for login autostart apps and workspace placement.
 - `key`: key name inside that schema (or dotted sysctl key such as `fs.inotify.max_user_instances`).
 - `value`: `Bool`, `Int`, `Uint`, `Float`, `Str(Cow::Borrowed("..."))`, or
   `StrArray(Cow::Borrowed(&[...]))`. Use the exact schema type; check with

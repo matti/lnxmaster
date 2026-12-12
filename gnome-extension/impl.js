@@ -8,20 +8,53 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const LOGIN_WINDOW_MS = 90_000;
 const WARMUP_MS = 15_000;
+const APP_SETTLE_MS = 20_000;
 const MAX_ACTOR_WAIT_ATTEMPTS = 20;
+const DEFAULT_AUTOSTART_WORKSPACE_INDEX = 1;
 const GROUP = 'Desktop Entry';
 const KEY_WORKSPACE = 'X-Lnxmaster-Workspace';
 const KEY_APP_ID = 'X-Lnxmaster-AppId';
 const KEY_WM_CLASSES = 'X-Lnxmaster-WMClasses';
+const BACKGROUND_EXEC_FLAGS = new Set([
+    '--hidden',
+    '--silent',
+    '-silent',
+    '--background',
+    '--start-in-tray',
+    '--start-minimized',
+    '--minimized',
+    '--minimize',
+    '--tray',
+    '-autostart',
+]);
+
+function hasBackgroundExecFlag(execLine) {
+    if (!execLine)
+        return false;
+    for (const rawTok of execLine.split(/\s+/)) {
+        const tok = rawTok.replace(/^['"]|['"]$/g, '');
+        if (!tok)
+            continue;
+        if (BACKGROUND_EXEC_FLAGS.has(tok))
+            return true;
+        for (const flag of BACKGROUND_EXEC_FLAGS) {
+            if (tok.startsWith(`${flag}=`))
+                return true;
+        }
+    }
+    return false;
+}
 
 const FIRST_REPEAT_WINDOW_MS = 650;
+const EC_HOLD_DELAY_MIN_MS = 430;
 const HOLD_REPEAT_WINDOW_MS = 450;
 const FAST_NATIVE_REPEAT_MS = 60;
-const BRIGHTNESS_TICK_MS = 25;
-const TARGET_BRIGHTNESS_RATE_PER_SEC = 0.90;
-const MAX_BURST_MULTIPLIER = 4.0;
-const MAX_MICRO_STEP = 0.025;
-const MAX_BURST_DURATION_MS = 175;
+const BRIGHTNESS_TICK_MS = 20;
+const TARGET_BRIGHTNESS_RATE_PER_SEC = 2.00;
+const FIRST_HOLD_BURST_DELTA = 0.35;
+const FIRST_HOLD_BURST_DURATION_MS = 180;
+const MAX_BURST_DELTA = 0.55;
+const MAX_BURST_DURATION_MS = 250;
 
 export function planBrightnessBurst(state, scale, direction, nowMs, nSteps) {
     const baseStep = 1.0 / Math.max(1, nSteps);
@@ -45,16 +78,22 @@ export function planBrightnessBurst(state, scale, direction, nowMs, nSteps) {
 
     state.repeatCount += 1;
 
-    if (dt <= FAST_NATIVE_REPEAT_MS || state.repeatCount < 2)
+    if (dt <= FAST_NATIVE_REPEAT_MS)
         return {totalDelta: baseStep, ticks: 1, intervalMs: 0};
 
+    if (state.repeatCount === 1) {
+        if (dt < EC_HOLD_DELAY_MIN_MS)
+            return {totalDelta: baseStep, ticks: 1, intervalMs: 0};
+
+        const totalDelta = Math.max(baseStep, FIRST_HOLD_BURST_DELTA);
+        const ticks = Math.max(2, Math.floor(FIRST_HOLD_BURST_DURATION_MS / BRIGHTNESS_TICK_MS) + 1);
+        return {totalDelta, ticks, intervalMs: BRIGHTNESS_TICK_MS};
+    }
+
     const desiredDelta = (dt / 1000.0) * TARGET_BRIGHTNESS_RATE_PER_SEC;
-    const totalDelta = Math.max(baseStep, Math.min(baseStep * MAX_BURST_MULTIPLIER, desiredDelta));
-    const maxTicksForCadence = Math.max(
-        1,
-        Math.floor(Math.min(dt * 0.85, MAX_BURST_DURATION_MS) / BRIGHTNESS_TICK_MS) + 1
-    );
-    const ticks = Math.max(1, Math.min(maxTicksForCadence, Math.ceil(totalDelta / MAX_MICRO_STEP)));
+    const totalDelta = Math.max(baseStep, Math.min(MAX_BURST_DELTA, desiredDelta));
+    const durationMs = Math.min(dt * 0.94, MAX_BURST_DURATION_MS);
+    const ticks = Math.max(2, Math.floor(durationMs / BRIGHTNESS_TICK_MS) + 1);
     return {totalDelta, ticks, intervalMs: BRIGHTNESS_TICK_MS};
 }
 
@@ -273,13 +312,50 @@ function loadStartupRules() {
                 continue;
 
             const workspaceNumber = tryGetInteger(keyFile, GROUP, KEY_WORKSPACE);
-            if (workspaceNumber === null || workspaceNumber < 1)
+            if (workspaceNumber !== null) {
+                if (workspaceNumber < 1)
+                    continue;
+
+                const appId = tryGetString(keyFile, GROUP, KEY_APP_ID);
+                const wmClasses = new Set();
+                for (const cls of tryGetStringList(keyFile, GROUP, KEY_WM_CLASSES)) {
+                    const lower = cls.trim().toLowerCase();
+                    if (lower)
+                        wmClasses.add(lower);
+                }
+
+                rules.set(name, {
+                    desktopId: name,
+                    appId,
+                    wmClasses,
+                    workspaceIndex: workspaceNumber - 1,
+                    retireAtUs: 0,
+                    activePrimaryWindows: new Set(),
+                });
+                continue;
+            }
+
+            if (tryGetString(keyFile, GROUP, KEY_APP_ID))
+                continue;
+            if (tryGetBoolean(keyFile, GROUP, 'NoDisplay', false))
                 continue;
 
-            const appId = tryGetString(keyFile, GROUP, KEY_APP_ID);
+            const execLine = tryGetString(keyFile, GROUP, 'Exec');
+            if (hasBackgroundExecFlag(execLine))
+                continue;
+
+            const stem = name.slice(0, -'.desktop'.length);
+            const appId =
+                tryGetString(keyFile, GROUP, 'X-Flatpak') ||
+                tryGetString(keyFile, GROUP, 'X-XDP-Autostart') ||
+                stem;
             const wmClasses = new Set();
-            for (const cls of tryGetStringList(keyFile, GROUP, KEY_WM_CLASSES)) {
-                const lower = cls.trim().toLowerCase();
+            for (const candidate of [
+                tryGetString(keyFile, GROUP, 'StartupWMClass'),
+                appId,
+                stem,
+            ]) {
+                const lower = (candidate ?? '').trim().toLowerCase();
                 if (lower)
                     wmClasses.add(lower);
             }
@@ -288,7 +364,9 @@ function loadStartupRules() {
                 desktopId: name,
                 appId,
                 wmClasses,
-                workspaceIndex: workspaceNumber - 1,
+                workspaceIndex: DEFAULT_AUTOSTART_WORKSPACE_INDEX,
+                retireAtUs: 0,
+                activePrimaryWindows: new Set(),
             });
         }
     } finally {
@@ -298,20 +376,37 @@ function loadStartupRules() {
     return rules;
 }
 
-function isEligibleWindow(win) {
-    if (!win)
+function isPlaceableWindow(win) {
+    if (!win || win.is_override_redirect())
         return false;
-    if (win.is_override_redirect() || win.is_skip_taskbar())
-        return false;
-    if (win.get_window_type() !== Meta.WindowType.NORMAL)
-        return false;
-    if (win.get_transient_for() !== null)
-        return false;
-    return true;
+    const type = win.get_window_type();
+    if (type === Meta.WindowType.NORMAL || type === Meta.WindowType.SPLASHSCREEN)
+        return true;
+    if (type === Meta.WindowType.DIALOG && win.get_transient_for() === null)
+        return true;
+    return false;
+}
+
+function isPrimaryStartupWindow(win) {
+    return Boolean(win) &&
+        win.get_window_type() === Meta.WindowType.NORMAL &&
+        !win.is_skip_taskbar() &&
+        win.get_transient_for() === null;
+}
+
+function pruneRetiredRules(pendingRules, nowUs) {
+    for (const [desktopId, rule] of pendingRules.entries()) {
+        if (rule.retireAtUs > 0 && nowUs >= rule.retireAtUs)
+            pendingRules.delete(desktopId);
+    }
 }
 
 function matchPendingRule(win, pendingRules) {
-    if (!isEligibleWindow(win) || pendingRules.size === 0)
+    if (!isPlaceableWindow(win) || pendingRules.size === 0)
+        return null;
+
+    pruneRetiredRules(pendingRules, GLib.get_monotonic_time());
+    if (pendingRules.size === 0)
         return null;
 
     const tracker = Shell.WindowTracker.get_default();
@@ -358,6 +453,9 @@ export class LnxmasterStartupImpl {
         this._activeWsChangedId = 0;
         this._warmups = new Map();
         this._pendingWarmupTimers = new Map();
+        this._unmatchedWatchers = new Map();
+        this._placedWinWatchers = new Map();
+        this._retireTimers = new Map();
         this._brightnessAccel = new BrightnessRepeatAccelerator();
     }
 
@@ -365,32 +463,50 @@ export class LnxmasterStartupImpl {
         const state = this._state;
         this._brightnessAccel.enable();
 
+        const windows = typeof global.display.list_all_windows === 'function'
+            ? global.display.list_all_windows()
+            : global.get_window_actors().map(actor => actor.meta_window);
+
         if (!state.initialized) {
             state.initialized = true;
             state.loginDeadlineUs = GLib.get_monotonic_time() + LOGIN_WINDOW_MS * 1000;
             state.pendingRules = loadStartupRules();
 
-            for (const actor of global.get_window_actors()) {
-                const win = actor.meta_window;
+            for (const win of windows) {
                 if (!win || state.placedWindows.has(win))
                     continue;
                 const rule = matchPendingRule(win, state.pendingRules);
                 if (!rule)
                     continue;
-                moveWindowToWorkspace(win, rule.workspaceIndex);
-                state.placedWindows.set(win, rule.workspaceIndex);
-                state.pendingRules.delete(rule.desktopId);
-                this._scheduleWarmup(win, rule.workspaceIndex);
+                const isMapped = typeof win.mapped === 'boolean'
+                    ? win.mapped
+                    : Boolean(win.get_compositor_private?.()?.visible);
+                this._placeWindow(win, rule, isMapped);
             }
         }
 
-        const remainingMs = Math.floor((state.loginDeadlineUs - GLib.get_monotonic_time()) / 1000);
+        const nowUs = GLib.get_monotonic_time();
+        pruneRetiredRules(state.pendingRules, nowUs);
+        const remainingMs = Math.floor((state.loginDeadlineUs - nowUs) / 1000);
         if (remainingMs <= 0 || (state.pendingRules.size === 0 && state.awaitingMap.size === 0)) {
             if (remainingMs <= 0) {
                 state.pendingRules.clear();
                 state.awaitingMap.clear();
             }
             return;
+        }
+
+        for (const rule of state.pendingRules.values()) {
+            if (rule.retireAtUs > 0)
+                this._scheduleRuleRetireTimer(rule);
+        }
+
+        for (const win of state.awaitingMap)
+            this._watchPlacedWindow(win, null);
+
+        for (const win of windows) {
+            if (win && !state.placedWindows.has(win) && isPlaceableWindow(win))
+                this._watchUnmatchedWindow(win);
         }
 
         this._windowCreatedId = global.display.connect('window-created', (_display, win) => {
@@ -418,6 +534,149 @@ export class LnxmasterStartupImpl {
         return GLib.get_monotonic_time() < this._state.loginDeadlineUs;
     }
 
+    _scheduleRuleRetireTimer(rule) {
+        this._clearRetireTimer(rule.desktopId);
+        const nowUs = GLib.get_monotonic_time();
+        const delayMs = Math.max(1, Math.floor((rule.retireAtUs - nowUs) / 1000));
+        const timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+            this._retireTimers.delete(rule.desktopId);
+            const state = this._state;
+            if (state.pendingRules.get(rule.desktopId) === rule)
+                state.pendingRules.delete(rule.desktopId);
+            this._maybeFinish();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._retireTimers.set(rule.desktopId, timerId);
+    }
+
+    _clearRetireTimer(desktopId) {
+        const timerId = this._retireTimers.get(desktopId);
+        if (timerId) {
+            GLib.Source.remove(timerId);
+            this._retireTimers.delete(desktopId);
+        }
+    }
+
+    _placeWindow(win, rule, isMapped) {
+        const state = this._state;
+        moveWindowToWorkspace(win, rule.workspaceIndex);
+        state.placedWindows.set(win, rule.workspaceIndex);
+        if (!isMapped)
+            state.awaitingMap.add(win);
+
+        if (!isPrimaryStartupWindow(win)) {
+            if (!isMapped)
+                this._watchPlacedWindow(win, null);
+            return;
+        }
+
+        this._scheduleWarmup(win, rule.workspaceIndex);
+
+        if (rule.workspaceIndex === 0) {
+            this._clearRetireTimer(rule.desktopId);
+            state.pendingRules.delete(rule.desktopId);
+            if (!isMapped)
+                this._watchPlacedWindow(win, null);
+            return;
+        }
+
+        rule.activePrimaryWindows ??= new Set();
+        rule.activePrimaryWindows.add(win);
+
+        if (rule.retireAtUs === 0) {
+            const settleDeadlineUs = GLib.get_monotonic_time() + APP_SETTLE_MS * 1000;
+            rule.retireAtUs = Math.min(state.loginDeadlineUs, settleDeadlineUs);
+            this._scheduleRuleRetireTimer(rule);
+        }
+
+        this._watchPlacedWindow(win, rule);
+    }
+
+    _watchPlacedWindow(win, rule) {
+        if (this._placedWinWatchers.has(win))
+            return;
+        const unmanagedId = win.connect('unmanaged', () => {
+            this._unwatchPlacedWindow(win);
+            const state = this._state;
+            state.awaitingMap.delete(win);
+            if (rule) {
+                rule.activePrimaryWindows?.delete(win);
+                const currentRule = state.pendingRules.get(rule.desktopId);
+                if (
+                    currentRule === rule &&
+                    (rule.activePrimaryWindows?.size ?? 0) === 0 &&
+                    currentRule.retireAtUs > 0 &&
+                    GLib.get_monotonic_time() < currentRule.retireAtUs
+                ) {
+                    this._clearRetireTimer(rule.desktopId);
+                    currentRule.retireAtUs = 0;
+                }
+            }
+            this._maybeFinish();
+        });
+        this._placedWinWatchers.set(win, unmanagedId);
+    }
+
+    _unwatchPlacedWindow(win) {
+        const unmanagedId = this._placedWinWatchers.get(win);
+        if (!unmanagedId)
+            return;
+        this._placedWinWatchers.delete(win);
+        try {
+            win.disconnect(unmanagedId);
+        } catch {
+            // Ignore if already destroyed.
+        }
+    }
+
+    _watchUnmatchedWindow(win) {
+        if (!win || this._unmatchedWatchers.has(win) || this._state.placedWindows.has(win))
+            return;
+
+        const onChanged = () => {
+            const state = this._state;
+            if (!this._withinLoginWindow()) {
+                this._unwatchUnmatchedWindow(win);
+                return;
+            }
+            const rule = matchPendingRule(win, state.pendingRules);
+            if (!rule)
+                return;
+            this._unwatchUnmatchedWindow(win);
+            this._placeWindow(win, rule, false);
+            this._maybeFinish();
+        };
+
+        const entry = {
+            wmClassId: win.connect('notify::wm-class', onChanged),
+            gtkAppId: win.connect('notify::gtk-application-id', onChanged),
+            unmanagedId: win.connect('unmanaged', () => {
+                this._unwatchUnmatchedWindow(win);
+            }),
+        };
+        this._unmatchedWatchers.set(win, entry);
+    }
+
+    _disconnectUnmatchedEntry(win, entry) {
+        for (const id of [entry.wmClassId, entry.gtkAppId, entry.unmanagedId]) {
+            if (!id)
+                continue;
+            try {
+                win.disconnect(id);
+            } catch {
+                // Ignore if already destroyed.
+            }
+        }
+    }
+
+    _unwatchUnmatchedWindow(win) {
+        const entry = this._unmatchedWatchers.get(win);
+        if (!entry)
+            return;
+        this._unmatchedWatchers.delete(win);
+        this._disconnectUnmatchedEntry(win, entry);
+    }
+
     _onWindowCreated(win) {
         const state = this._state;
         if (!this._withinLoginWindow()) {
@@ -428,26 +687,29 @@ export class LnxmasterStartupImpl {
         }
 
         const rule = matchPendingRule(win, state.pendingRules);
-        if (!rule)
+        if (!rule) {
+            if (isPlaceableWindow(win))
+                this._watchUnmatchedWindow(win);
             return;
+        }
 
-        moveWindowToWorkspace(win, rule.workspaceIndex);
-        state.placedWindows.set(win, rule.workspaceIndex);
-        state.awaitingMap.add(win);
-        state.pendingRules.delete(rule.desktopId);
-        this._scheduleWarmup(win, rule.workspaceIndex);
+        this._placeWindow(win, rule, false);
+        this._maybeFinish();
     }
 
     _onWindowMapped(win) {
         if (!win)
             return;
 
+        this._unwatchUnmatchedWindow(win);
+
         const state = this._state;
         if (state.placedWindows.has(win)) {
             const wsIndex = state.placedWindows.get(win);
             moveWindowToWorkspace(win, wsIndex);
             state.awaitingMap.delete(win);
-            this._scheduleWarmup(win, wsIndex);
+            if (isPrimaryStartupWindow(win))
+                this._scheduleWarmup(win, wsIndex);
             this._maybeFinish();
             return;
         }
@@ -463,10 +725,7 @@ export class LnxmasterStartupImpl {
         if (!rule)
             return;
 
-        moveWindowToWorkspace(win, rule.workspaceIndex);
-        state.placedWindows.set(win, rule.workspaceIndex);
-        state.pendingRules.delete(rule.desktopId);
-        this._scheduleWarmup(win, rule.workspaceIndex);
+        this._placeWindow(win, rule, true);
         this._maybeFinish();
     }
 
@@ -619,5 +878,19 @@ export class LnxmasterStartupImpl {
             GLib.Source.remove(this._timeoutId);
             this._timeoutId = 0;
         }
+        for (const [win, entry] of this._unmatchedWatchers.entries())
+            this._disconnectUnmatchedEntry(win, entry);
+        this._unmatchedWatchers.clear();
+        for (const [win, unmanagedId] of this._placedWinWatchers.entries()) {
+            try {
+                win.disconnect(unmanagedId);
+            } catch {
+                // Ignore if already destroyed.
+            }
+        }
+        this._placedWinWatchers.clear();
+        for (const timerId of this._retireTimers.values())
+            GLib.Source.remove(timerId);
+        this._retireTimers.clear();
     }
 }

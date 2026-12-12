@@ -103,8 +103,20 @@ if [ "$1" != "-q" ]; then
   exit 2
 fi
 shift
+if [ "${{1:-}}" = "--qf" ]; then
+  fmt="$2"
+  pkg="$3"
+  [ "$fmt" = "%{{RELEASE}}" ] || exit 2
+  line=$(grep -E "^$pkg(=|$)" "$DB" | head -n1 || true)
+  [ -n "$line" ] || exit 1
+  case "$line" in
+    *=*) printf '%s' "${{line#*=}}" ;;
+    *) printf '3.fc45' ;;
+  esac
+  exit 0
+fi
 for pkg in "$@"; do
-  if ! grep -qxF "$pkg" "$DB"; then
+  if ! grep -Eq "^$pkg(=|$)" "$DB"; then
     exit 1
   fi
 done
@@ -132,7 +144,7 @@ case "$cmd" in
         *rpmfusion-nonfree-release-*) pkg="rpmfusion-nonfree-release" ;;
         *) pkg="$arg" ;;
       esac
-      grep -qxF "$pkg" "$DB" || printf '%s\n' "$pkg" >> "$DB"
+      grep -Eq "^$pkg(=|$)" "$DB" || printf '%s\n' "$pkg" >> "$DB"
     done
     ;;
   swap)
@@ -150,6 +162,11 @@ case "$cmd" in
     done
     grep -vxF "$old" "$DB" > "$DB.tmp" || true
     printf '%s\n' "$new" >> "$DB.tmp"
+    mv "$DB.tmp" "$DB"
+    ;;
+  upgrade)
+    grep -Ev '^NetworkManager(=|$)' "$DB" > "$DB.tmp" || true
+    printf 'NetworkManager=3.lnxmaster1.fc45\n' >> "$DB.tmp"
     mv "$DB.tmp" "$DB"
     ;;
   *)
@@ -297,4 +314,95 @@ fn ostree_fedora_is_skipped() {
     assert!(outcome.entries.iter().all(|e| {
         e.status == Status::Skipped("immutable Fedora (rpm-ostree) not supported".into())
     }));
+}
+
+const NM_FIX_SETTING: &[Setting] = &[Setting {
+    schema: FEDORA_CODECS_SCHEMA,
+    key: "networkmanager-secrets-fix",
+    value: Value::Bool(true),
+    matching: Match::Exact,
+    effect: Effect::Reboot,
+    description: "Patched NetworkManager",
+}];
+
+#[test]
+fn networkmanager_secrets_fix_skips_unsupported_version_and_missing_pkg() {
+    let dir_f44 = TempDir::new("nm-f44");
+    let os_f44 = dir_f44.0.join("os-release");
+    fs::write(&os_f44, "ID=fedora\nVERSION_ID=44\n").unwrap();
+    let (rpm44, dnf44, _db44, _log44) = write_mock_rpm_dnf(&dir_f44.0, &["NetworkManager=3.fc44"]);
+    let mut backend44 = FedoraCodecs::with_test_env(
+        &os_f44,
+        dir_f44.0.join("no-ostree"),
+        dir_f44.0.join("pci"),
+        &rpm44,
+        &dnf44,
+    );
+    let outcome44 = apply(&mut backend44, NM_FIX_SETTING, Mode::DryRun);
+    assert_eq!(
+        outcome44.entries[0].status,
+        Status::Skipped("patched NetworkManager repo only targets Fedora 45".into())
+    );
+
+    let dir_no_nm = TempDir::new("nm-missing");
+    let os_no_nm = dir_no_nm.0.join("os-release");
+    fs::write(&os_no_nm, "ID=fedora\nVERSION_ID=45\n").unwrap();
+    let (rpm_no_nm, dnf_no_nm, _db, _log) = write_mock_rpm_dnf(&dir_no_nm.0, &[]);
+    let mut backend_no_nm = FedoraCodecs::with_test_env(
+        &os_no_nm,
+        dir_no_nm.0.join("no-ostree"),
+        dir_no_nm.0.join("pci"),
+        &rpm_no_nm,
+        &dnf_no_nm,
+    );
+    let outcome_no_nm = apply(&mut backend_no_nm, NM_FIX_SETTING, Mode::DryRun);
+    assert_eq!(
+        outcome_no_nm.entries[0].status,
+        Status::Skipped("NetworkManager not installed".into())
+    );
+}
+
+#[test]
+fn networkmanager_secrets_fix_writes_repo_upgrades_and_is_idempotent() {
+    let dir = TempDir::new("nm-apply");
+    let os_release = dir.0.join("os-release");
+    fs::write(&os_release, "ID=fedora\nVERSION_ID=45\n").unwrap();
+    let repos_dir = dir.0.join("yum.repos.d");
+    let (rpm, dnf, _db, log) = write_mock_rpm_dnf(&dir.0, &["NetworkManager=3.fc45"]);
+
+    let mut backend = FedoraCodecs::with_test_env(
+        &os_release,
+        dir.0.join("no-ostree"),
+        dir.0.join("pci"),
+        &rpm,
+        &dnf,
+    )
+    .with_yum_repos_dir(&repos_dir);
+
+    let dry = apply(&mut backend, NM_FIX_SETTING, Mode::DryRun);
+    assert!(!dry.has_failures(), "dry-run failed: {:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!repos_dir.join("lnxmaster-networkmanager.repo").exists());
+
+    let first = apply(&mut backend, NM_FIX_SETTING, Mode::Apply);
+    assert!(!first.has_failures(), "apply failed: {:?}", first.entries);
+    assert_eq!(first.entries[0].status, Status::Changed);
+    assert!(first.needs_reboot());
+
+    let repo_body = fs::read_to_string(repos_dir.join("lnxmaster-networkmanager.repo")).unwrap();
+    assert!(
+        repo_body.contains("https://matti.github.io/NetworkManager/fedora/$releasever/$basearch/")
+    );
+    let dnf_calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        dnf_calls.contains("upgrade -y --refresh --allowerasing NetworkManager NetworkManager-*")
+    );
+
+    let second = apply(&mut backend, NM_FIX_SETTING, Mode::Apply);
+    assert!(
+        !second.has_failures(),
+        "second apply failed: {:?}",
+        second.entries
+    );
+    assert_eq!(second.entries[0].status, Status::Unchanged);
 }
