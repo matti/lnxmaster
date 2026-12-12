@@ -33,7 +33,6 @@ name=lnxmaster patched NetworkManager (Fedora $releasever - $basearch)
 baseurl=https://matti.github.io/NetworkManager/fedora/$releasever/$basearch/
 enabled=1
 gpgcheck=0
-priority=50
 ";
 
 const GSTREAMER_PACKAGES: &[&str] = &[
@@ -404,8 +403,8 @@ impl Prefs for FedoraCodecs {
                 self.run_dnf(&[
                     "upgrade",
                     "-y",
-                    "--refresh",
-                    "--allowerasing",
+                    "--setopt=lnxmaster-networkmanager.metadata_expire=0",
+                    "--best",
                     "NetworkManager",
                     "NetworkManager-*",
                 ])?;

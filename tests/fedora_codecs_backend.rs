@@ -393,10 +393,11 @@ fn networkmanager_secrets_fix_writes_repo_upgrades_and_is_idempotent() {
     assert!(
         repo_body.contains("https://matti.github.io/NetworkManager/fedora/$releasever/$basearch/")
     );
+    assert!(!repo_body.contains("priority="));
     let dnf_calls = fs::read_to_string(&log).unwrap();
-    assert!(
-        dnf_calls.contains("upgrade -y --refresh --allowerasing NetworkManager NetworkManager-*")
-    );
+    assert!(dnf_calls.contains(
+        "upgrade -y --setopt=lnxmaster-networkmanager.metadata_expire=0 --best NetworkManager NetworkManager-*"
+    ));
 
     let second = apply(&mut backend, NM_FIX_SETTING, Mode::Apply);
     assert!(
