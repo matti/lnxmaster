@@ -663,11 +663,9 @@ esac
     assert!(!log.exists() && !target.exists() && !unit.exists());
     apply_once(&mut sd, Mode::Apply);
     assert_eq!(fs::read(&target).unwrap(), b"version1");
-    assert!(
-        fs::read_to_string(&unit)
-            .unwrap()
-            .contains("ExecStart=/usr/local/bin/modemsquasher daemon")
-    );
+    let unit_text = fs::read_to_string(&unit).unwrap();
+    assert!(unit_text.contains("ExecStart=/usr/local/bin/modemsquasher daemon"));
+    assert!(unit_text.contains("Environment=MODEMSQUASHER_MAIL_TO=testuser"));
     let first = fs::read_to_string(&log).unwrap();
     assert_eq!(
         first,

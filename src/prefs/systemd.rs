@@ -138,7 +138,11 @@ impl Systemd {
         let home_dir = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/root"));
-        let user = std::env::var("USER").unwrap_or_else(|_| "root".into());
+        let user = std::env::var("SUDO_USER")
+            .ok()
+            .filter(|u| !u.is_empty() && u != "root")
+            .or_else(|| std::env::var("USER").ok().filter(|u| !u.is_empty()))
+            .unwrap_or_else(|| "root".into());
         let uid = current_uid(&home_dir);
         let bareland_bin = home_dir.join(".local/bin/bareland");
         Self {

@@ -6,16 +6,34 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 const UNIT: &str = "modemsquasher.service";
-const CONTENTS: &str = include_str!("modemsquasher.service");
+const TEMPLATE: &str = include_str!("modemsquasher.service");
 
 impl Systemd {
     pub(super) fn modemsquasher_source(&self) -> PathBuf {
         self.local_bin_dir.join("modemsquasher")
     }
 
+    fn modemsquasher_unit_contents(&self) -> Result<String> {
+        if self.user.is_empty()
+            || self.user.len() > 64
+            || self.user.starts_with('-')
+            || !self
+                .user
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(Error(format!(
+                "invalid local mail username for modemsquasher: {:?}",
+                self.user
+            )));
+        }
+        Ok(TEMPLATE.replace("@USER@", &self.user))
+    }
+
     pub(super) fn modemsquasher_ready(&self) -> Result<bool> {
         let target = self.system_bin_dir.join("modemsquasher");
         let unit = self.systemd_etc_dir.join("system").join(UNIT);
+        let expected_unit = self.modemsquasher_unit_contents()?;
         let installed = |path: &std::path::Path, mode| {
             path.symlink_metadata().is_ok_and(|m| {
                 m.is_file() && m.mode() & 0o7777 == mode && (!self.allow_sudo || m.uid() == 0)
@@ -24,7 +42,7 @@ impl Systemd {
         Ok(installed(&target, 0o755)
             && installed(&unit, 0o644)
             && files_equal(&self.modemsquasher_source(), &target)
-            && read_optional_file(&unit)? == CONTENTS
+            && read_optional_file(&unit)? == expected_unit
             && self.is_enabled_state(UNIT).as_deref() == Some("enabled")
             && self.show_property(Some(UNIT), "ActiveState")?.as_deref() == Some("active"))
     }
@@ -66,11 +84,12 @@ fi
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| Error(format!("start modemsquasher installation: {e}")))?;
+        let unit_contents = self.modemsquasher_unit_contents()?;
         let write = child
             .stdin
             .take()
             .expect("piped stdin")
-            .write_all(CONTENTS.as_bytes());
+            .write_all(unit_contents.as_bytes());
         let status = child
             .wait()
             .map_err(|e| Error(format!("wait for installation: {e}")))?;

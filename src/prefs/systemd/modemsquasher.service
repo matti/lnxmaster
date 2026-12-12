@@ -1,9 +1,10 @@
 [Unit]
 Description=Foxconn WWAN modem health and recovery
-After=NetworkManager.service ModemManager.service
+After=NetworkManager.service ModemManager.service opensmtpd.service
 
 [Service]
 Type=exec
+Environment=MODEMSQUASHER_MAIL_TO=@USER@
 ExecStart=/usr/local/bin/modemsquasher daemon
 Restart=on-failure
 RestartSec=10s
