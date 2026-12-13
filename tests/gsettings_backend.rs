@@ -115,6 +115,7 @@ fn system_backends_round_trip_and_idempotency() {
             dir.0.join("smtpd.conf"),
             dir.0.join("aliases"),
             dir.0.join("no-zsh-custom"),
+            dir.0.join("Maildir/INBOX"),
             "testuser",
         ),
     );

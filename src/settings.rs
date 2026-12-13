@@ -557,8 +557,8 @@ pub const SETTINGS: &[Setting] = &[
 
     // Local Unix mail: s-nail (mail) + socket-only OpenSMTPD + root alias + zsh inbox banner.
     local_mail("packages", Bool(true), Immediate, "Install s-nail (mail) and opensmtpd for local system mail"),
-    local_mail("opensmtpd-local-only", Bool(true), Immediate, "Configure socket-only OpenSMTPD local delivery and alias root mail to current user"),
-    local_mail("zsh-inbox-banner", Bool(true), Immediate, "Show local mail headers when opening an interactive zsh terminal"),
+    local_mail("opensmtpd-local-only", Bool(true), Immediate, "Configure socket-only OpenSMTPD Maildir delivery (~/Maildir/INBOX) and alias root mail to current user"),
+    local_mail("zsh-inbox-banner", Bool(true), Immediate, "Set MAIL to ~/Maildir/INBOX and show local mail headers when opening an interactive zsh terminal"),
 ];
 
 #[cfg(test)]

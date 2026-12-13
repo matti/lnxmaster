@@ -1,7 +1,7 @@
 //! Local Unix mail backend: installs `s-nail` (`mail`) and `opensmtpd`, configures socket-only
-//! local delivery without opening any network listening ports, aliases `root` mail to the active
-//! user in `/etc/aliases`, and installs an Oh My Zsh custom script that prints inbox headers when
-//! opening an interactive terminal.
+//! local delivery to `~/Maildir/INBOX` without opening any network listening ports, aliases
+//! `root` mail to the active user in `/etc/aliases`, and installs an Oh My Zsh custom script that
+//! prints inbox headers when opening an interactive terminal.
 
 use super::Prefs;
 use super::fedora_codecs::{is_root_from_status, parse_os_release};
@@ -11,6 +11,7 @@ use crate::value::Value;
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,15 +34,19 @@ pub const SMTPD_CONF_CONTENTS: &str = "\
 # Managed by lnxmaster
 table aliases file:/etc/aliases
 
-action \"local\" mbox alias <aliases>
+action \"local\" maildir \"~/Maildir/INBOX\" alias <aliases>
 
 match from local for local action \"local\"
 ";
 
 pub const ZSH_INBOX_BANNER_CONTENTS: &str = "\
 # Managed by lnxmaster
-if [[ -o interactive && -n \"${MAIL:-}\" && -s \"$MAIL\" ]] && (( $+commands[mail] )); then
-  mail -H 2>/dev/null
+export MAIL=\"$HOME/Maildir/INBOX\"
+if [[ -o interactive && -d \"$MAIL\" ]] && (( $+commands[mail] )); then
+  () {
+    local -a msgs=(\"$MAIL\"/{new,cur}/*(N.[1]))
+    (( $#msgs )) && mail -H 2>/dev/null
+  }
 fi
 ";
 
@@ -56,6 +61,7 @@ pub struct LocalMail {
     smtpd_conf_path: PathBuf,
     aliases_path: PathBuf,
     zsh_custom_dir: PathBuf,
+    maildir_inbox_path: PathBuf,
     username: Option<String>,
     allow_sudo: bool,
 }
@@ -78,6 +84,7 @@ impl LocalMail {
             smtpd_conf_path: PathBuf::from(DEFAULT_SMTPD_CONF),
             aliases_path: PathBuf::from(DEFAULT_ALIASES_PATH),
             zsh_custom_dir: detect_zsh_custom_dir(),
+            maildir_inbox_path: detect_maildir_inbox_path(),
             username: detect_current_user(),
             allow_sudo: true,
         }
@@ -96,6 +103,7 @@ impl LocalMail {
         smtpd_conf_path: impl Into<PathBuf>,
         aliases_path: impl Into<PathBuf>,
         zsh_custom_dir: impl Into<PathBuf>,
+        maildir_inbox_path: impl Into<PathBuf>,
         username: impl Into<String>,
     ) -> Self {
         let user = username.into();
@@ -109,6 +117,7 @@ impl LocalMail {
             smtpd_conf_path: smtpd_conf_path.into(),
             aliases_path: aliases_path.into(),
             zsh_custom_dir: zsh_custom_dir.into(),
+            maildir_inbox_path: maildir_inbox_path.into(),
             username: if user.is_empty() { None } else { Some(user) },
             allow_sudo: false,
         }
@@ -124,6 +133,10 @@ impl LocalMail {
 
     pub fn zsh_banner_path(&self) -> PathBuf {
         self.zsh_custom_dir.join(ZSH_MAIL_FILE)
+    }
+
+    pub fn maildir_inbox_path(&self) -> &Path {
+        &self.maildir_inbox_path
     }
 
     fn active_user(&self) -> Option<&str> {
@@ -429,9 +442,12 @@ impl Prefs for LocalMail {
                 let alias_ok = fs::read_to_string(&self.aliases_path)
                     .ok()
                     .is_some_and(|contents| parse_root_alias(&contents) == Some(user));
+                let maildir_ok = is_valid_maildir(&self.maildir_inbox_path);
                 let enabled = self.service_query("is-enabled")? == "enabled";
                 let active = self.service_query("is-active")? == "active";
-                Ok(Some(Value::Bool(conf_ok && alias_ok && enabled && active)))
+                Ok(Some(Value::Bool(
+                    conf_ok && alias_ok && maildir_ok && enabled && active,
+                )))
             }
             KEY_ZSH_INBOX_BANNER => {
                 let banner_path = self.zsh_banner_path();
@@ -474,6 +490,7 @@ impl Prefs for LocalMail {
                     }
                 };
                 let updated_aliases = set_root_alias(&existing_aliases, &user)?;
+                ensure_maildir_inbox(&self.maildir_inbox_path, self.allow_sudo)?;
                 self.write_opensmtpd_and_restart(&updated_aliases)?;
             }
             (KEY_ZSH_INBOX_BANNER, Value::Bool(enable)) => {
@@ -627,6 +644,48 @@ fn resolve_smtpd_bin() -> PathBuf {
     default
 }
 
+/// Returns true when `dir` has the `cur`, `new`, and `tmp` Maildir subdirectories.
+pub fn is_valid_maildir(dir: &Path) -> bool {
+    dir.join("cur").is_dir() && dir.join("new").is_dir() && dir.join("tmp").is_dir()
+}
+
+fn ensure_maildir_inbox(dir: &Path, run_restorecon: bool) -> Result<()> {
+    for sub in ["cur", "new", "tmp"] {
+        let sub_path = dir.join(sub);
+        fs::create_dir_all(&sub_path).map_err(|err| {
+            Error(format!(
+                "failed to create maildir {}: {err}",
+                sub_path.display()
+            ))
+        })?;
+        fs::set_permissions(&sub_path, fs::Permissions::from_mode(0o700)).map_err(|err| {
+            Error(format!(
+                "failed to set permissions on {}: {err}",
+                sub_path.display()
+            ))
+        })?;
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|err| {
+        Error(format!(
+            "failed to set permissions on {}: {err}",
+            dir.display()
+        ))
+    })?;
+    if run_restorecon {
+        let target = dir.parent().unwrap_or(dir);
+        let _ = Command::new("restorecon").arg("-R").arg(target).status();
+    }
+    Ok(())
+}
+
+fn detect_maildir_inbox_path() -> PathBuf {
+    let home = env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    home.join("Maildir/INBOX")
+}
+
 fn detect_zsh_custom_dir() -> PathBuf {
     if let Some(custom) = env::var_os("ZSH_CUSTOM").filter(|v| !v.is_empty()) {
         return PathBuf::from(custom);
@@ -769,5 +828,19 @@ root:\t\tmpa
     fn rejects_invalid_username_in_set_root_alias() {
         assert!(set_root_alias("", "root").is_err());
         assert!(set_root_alias("", "bad user").is_err());
+    }
+
+    #[test]
+    fn validates_maildir_structure() {
+        let base =
+            std::env::temp_dir().join(format!("lnxmaster-maildir-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        assert!(!is_valid_maildir(&base));
+        fs::create_dir_all(base.join("cur")).unwrap();
+        fs::create_dir_all(base.join("new")).unwrap();
+        assert!(!is_valid_maildir(&base));
+        ensure_maildir_inbox(&base, false).unwrap();
+        assert!(is_valid_maildir(&base));
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -188,13 +188,13 @@ Applied on mutable Fedora installations (`ID=fedora` in `/etc/os-release`, not `
 
 ## Local Unix mail (`local-mail`)
 
-Sets up standard Unix local mail (`s-nail` + socket-only `opensmtpd`) so scripts, daemons, cron jobs, and `root` alerts deliver to `/var/spool/mail/$USER` with zero open network ports and surface quietly whenever an interactive terminal opens.
+Sets up standard Unix local mail (`s-nail` + socket-only `opensmtpd`) so scripts, daemons, cron jobs, and `root` alerts deliver to `~/Maildir/INBOX` with zero open network ports and surface quietly whenever an interactive terminal opens.
 
 | Key | Type | Value | What and why |
 |---|---|---|---|
 | `packages` | `b` (bool) | `true` | On mutable Fedora (`rpm`/`dnf`), install `s-nail` (`mail`) and `opensmtpd` (`sendmail`). |
-| `opensmtpd-local-only` | `b` (bool) | `true` | Write `/etc/opensmtpd/smtpd.conf` for local socket delivery only (no `listen on` TCP sockets and no outbound `relay`), alias `root` to the active user in `/etc/aliases`, validate with `smtpd -n`, and enable/restart `opensmtpd.service`. |
-| `zsh-inbox-banner` | `b` (bool) | `true` | Install `$ZSH_CUSTOM/99-lnxmaster-mail.zsh` so interactive zsh terminals print `mail -H` headers whenever `$MAIL` is non-empty (completely silent when empty). Read messages archive to `~/mbox` when quitting `mail` with `q`, or stay pinned with `pre <n>`. |
+| `opensmtpd-local-only` | `b` (bool) | `true` | Create `~/Maildir/INBOX/{cur,new,tmp}` (with SELinux `restorecon`), write `/etc/opensmtpd/smtpd.conf` for local socket Maildir delivery (`action "local" maildir "~/Maildir/INBOX"`, no `listen on` TCP sockets and no outbound `relay`), alias `root` to the active user in `/etc/aliases`, validate with `smtpd -n`, and enable/restart `opensmtpd.service`. |
+| `zsh-inbox-banner` | `b` (bool) | `true` | Install `$ZSH_CUSTOM/99-lnxmaster-mail.zsh` to export `MAIL="$HOME/Maildir/INBOX"` and print `mail -H` headers in interactive zsh terminals whenever `new/` or `cur/` contains messages (completely silent when empty). Compatible with Maildir readers such as `aerc` (`maildir://~/Maildir`). |
 
 ## Verification on Fedora Linux 45 (Workstation Edition, GNOME Wayland), 2026-12
 

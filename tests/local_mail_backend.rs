@@ -254,6 +254,7 @@ fn local_mail_full_round_trip_and_idempotency() {
     fs::write(&aliases, INITIAL_ALIASES).unwrap();
     let zsh_custom = dir.0.join("oh-my-zsh/custom");
     fs::create_dir_all(&zsh_custom).unwrap();
+    let maildir_inbox = dir.0.join("Maildir/INBOX");
 
     let bins = setup_mock_bins(&dir.0, true);
     let mut prefs = LocalMail::with_test_env(
@@ -266,6 +267,7 @@ fn local_mail_full_round_trip_and_idempotency() {
         &smtpd_conf,
         &aliases,
         &zsh_custom,
+        &maildir_inbox,
         "testuser",
     );
 
@@ -277,6 +279,7 @@ fn local_mail_full_round_trip_and_idempotency() {
     assert_eq!(dry.entries[2].status, Status::WouldChange);
     assert!(!smtpd_conf.exists());
     assert!(!prefs.zsh_banner_path().exists());
+    assert!(!prefs.maildir_inbox_path().exists());
 
     // First apply installs packages, creates smtpd, configures opensmtpd, and installs zsh hook.
     let first = apply(&mut prefs, LOCAL_MAIL_SETTINGS, Mode::Apply);
@@ -291,8 +294,13 @@ fn local_mail_full_round_trip_and_idempotency() {
         fs::read_to_string(&smtpd_conf).unwrap(),
         SMTPD_CONF_CONTENTS
     );
+    assert!(SMTPD_CONF_CONTENTS.contains("maildir \"~/Maildir/INBOX\""));
+    assert!(!SMTPD_CONF_CONTENTS.contains("mbox"));
     assert!(!SMTPD_CONF_CONTENTS.contains("listen on"));
     assert!(!SMTPD_CONF_CONTENTS.contains("relay"));
+    assert!(prefs.maildir_inbox_path().join("cur").is_dir());
+    assert!(prefs.maildir_inbox_path().join("new").is_dir());
+    assert!(prefs.maildir_inbox_path().join("tmp").is_dir());
 
     assert_eq!(
         fs::read_to_string(&aliases).unwrap(),
@@ -356,6 +364,7 @@ fn non_fedora_and_missing_dirs_are_skipped() {
         dir.0.join("smtpd.conf"),
         dir.0.join("aliases"),
         dir.0.join("missing-zsh-custom"),
+        dir.0.join("Maildir/INBOX"),
         "testuser",
     );
 
@@ -391,6 +400,7 @@ fn zsh_inbox_banner_can_be_disabled() {
         dir.0.join("smtpd.conf"),
         dir.0.join("aliases"),
         &zsh_custom,
+        dir.0.join("Maildir/INBOX"),
         "testuser",
     );
 
