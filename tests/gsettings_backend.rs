@@ -176,7 +176,7 @@ fn system_backends_round_trip_and_idempotency() {
                     "disable-while-typing-timeout"
                 )
                 .unwrap(),
-            Some(Value::Uint(250))
+            Some(Value::Uint(150))
         );
     }
     assert_eq!(

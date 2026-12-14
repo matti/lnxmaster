@@ -435,11 +435,11 @@ pub const SETTINGS: &[Setting] = &[
     keyboard("delay", Uint(225), Immediate, "Delay before repeat: 225 ms (GNOME default 500 ms)"),
     keyboard("repeat-interval", Uint(25), Immediate, "Key repeat interval: 25 ms (GNOME default 30 ms)"),
 
-    // Touchpad: enable libinput disable-while-typing with a snappy 250 ms timeout so light
+    // Touchpad: enable libinput disable-while-typing with a snappy 150 ms timeout so light
     // palm/thumb brushes while typing do not move or tap-click the cursor on touchpads that
     // omit contact size/pressure axes (such as Sensel haptic pads).
     touchpad("disable-while-typing", Bool(true), Immediate, "Disable touchpad while typing: on (prevents accidental palm movement and taps)"),
-    touchpad("disable-while-typing-timeout", Uint(250), Immediate, "Disable-while-typing timeout: 250 ms (GNOME default 500 ms)"),
+    touchpad("disable-while-typing-timeout", Uint(150), Immediate, "Disable-while-typing timeout: 150 ms (GNOME default 500 ms)"),
 
     // Sound and volume media keys:
     // - Disable desktop event feedback sounds (silences Quick Settings slider feedback).
@@ -601,7 +601,7 @@ mod tests {
                 .map(|s| &s.value)
         };
         assert_eq!(get("disable-while-typing"), Some(&Bool(true)));
-        assert_eq!(get("disable-while-typing-timeout"), Some(&Uint(250)));
+        assert_eq!(get("disable-while-typing-timeout"), Some(&Uint(150)));
     }
 
     #[test]

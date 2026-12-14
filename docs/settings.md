@@ -17,7 +17,7 @@ GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and
 | Key | Type | Value | What and why |
 |---|---|---|---|
 | `disable-while-typing` | `b` (bool) | `true` | Enable libinput's disable-while-typing palm rejection (GNOME default `true`). Touchpads that omit contact size/pressure axes (such as the ThinkPad X1 Carbon Gen 14 Sensel haptic pad, which only reports `ABS_MT_TOOL_TYPE`) cannot reject light resting palm or thumb brushes while typing via size/pressure thresholds alone. |
-| `disable-while-typing-timeout` | `u` (uint32) | `250` | Timeout in milliseconds before the touchpad re-enables after typing stops (GNOME default `500`, range `100..5000`). 250 ms covers typing palm brushes without feeling sluggish when reaching for the pad. Skipped on older GNOME schemas that lack this key. |
+| `disable-while-typing-timeout` | `u` (uint32) | `150` | Timeout in milliseconds before the touchpad re-enables after typing stops (GNOME default `500`, range `100..5000`). 150 ms covers typing palm brushes without feeling sluggish when reaching for the pad. Skipped on older GNOME schemas that lack this key. |
 
 ## Sound (`org.gnome.desktop.sound`)
 
