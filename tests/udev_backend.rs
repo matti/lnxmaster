@@ -232,3 +232,134 @@ fn udev_goodix_fprint_dry_run_apply_idempotency_and_skip() {
         Status::Skipped("Goodix USB fingerprint sensor (27c6:659c) not present".into())
     );
 }
+
+fn write_mock_systemctl(dir: &Path) -> (PathBuf, PathBuf) {
+    let log = dir.join("systemctl.log");
+    let bin = dir.join("systemctl");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+  --version)
+    echo "systemd 259"
+    ;;
+  --user)
+    printf '%s\n' "$*" >> "{log}"
+    ;;
+  *)
+    echo "unexpected systemctl args: $*" >&2
+    exit 1
+    ;;
+esac
+"#,
+        log = log.display(),
+    );
+    fs::write(&bin, script).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, log)
+}
+
+#[test]
+fn udev_lnxmac_kbd_dry_run_apply_idempotency_and_skip() {
+    let dir = TempDir::new("lnxmac-kbd");
+    let i2c_bus = dir.0.join("i2c");
+    let input_dir = dir.0.join("input");
+    let rules_dir = dir.0.join("rules.d");
+    let kbd_dir = input_dir.join("input26");
+    fs::create_dir_all(&kbd_dir).unwrap();
+    fs::write(kbd_dir.join("name"), "lnxmac virtual keyboard\n").unwrap();
+
+    let (udevadm, udev_log) = write_mock_udevadm(&dir.0);
+    let (systemctl, sys_log) = write_mock_systemctl(&dir.0);
+    let mut udev = Udev::with_test_env(&i2c_bus, &rules_dir, &udevadm)
+        .with_input_devices_dir(&input_dir)
+        .with_systemctl_bin(&systemctl);
+
+    let setting = &[Setting {
+        schema: UDEV_SCHEMA,
+        key: "lnxmac-internal-keyboard",
+        value: Value::Bool(true),
+        matching: Match::Exact,
+        effect: Effect::Immediate,
+        description: "Mark lnxmac virtual keyboard as internal so libinput pairs it for disable-while-typing",
+    }];
+
+    // Dry-run detects change without writing rules or restarting services.
+    let dry = apply(&mut udev, setting, Mode::DryRun);
+    assert!(!dry.has_failures(), "dry-run failed: {:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!udev.lnxmac_kbd_rule_path().exists());
+    assert!(!udev_log.exists());
+    assert!(!sys_log.exists());
+
+    // First apply writes rule, reloads udev, and tries to restart lnxmac.service.
+    let first = apply(&mut udev, setting, Mode::Apply);
+    assert!(!first.has_failures(), "apply failed: {:?}", first.entries);
+    assert_eq!(first.entries[0].status, Status::Changed);
+    let rule = fs::read_to_string(udev.lnxmac_kbd_rule_path()).unwrap();
+    assert!(rule.contains("ATTRS{name}==\"lnxmac virtual keyboard\""));
+    assert!(rule.contains("ATTRS{id/vendor}==\"1209\""));
+    assert!(rule.contains("ATTRS{id/product}==\"4c4d\""));
+    assert!(rule.contains("ENV{ID_INTEGRATION}=\"internal\""));
+    assert_eq!(
+        fs::read_to_string(&udev_log).unwrap(),
+        "control --reload-rules\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&sys_log).unwrap(),
+        "--user try-restart lnxmac.service\n"
+    );
+
+    // Second apply is a no-op with no extra reloads or restarts.
+    let second = apply(&mut udev, setting, Mode::Apply);
+    assert!(!second.has_failures());
+    assert_eq!(second.entries[0].status, Status::Unchanged);
+    assert_eq!(
+        fs::read_to_string(&udev_log).unwrap(),
+        "control --reload-rules\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&sys_log).unwrap(),
+        "--user try-restart lnxmac.service\n"
+    );
+
+    // Disable removes rule and restarts lnxmac.service.
+    let mut disable = setting[0].clone();
+    disable.value = Value::Bool(false);
+    let disabled = apply(&mut udev, std::slice::from_ref(&disable), Mode::Apply);
+    assert!(!disabled.has_failures());
+    assert_eq!(disabled.entries[0].status, Status::Changed);
+    assert!(!udev.lnxmac_kbd_rule_path().exists());
+    assert_eq!(
+        fs::read_to_string(&sys_log).unwrap(),
+        "--user try-restart lnxmac.service\n--user try-restart lnxmac.service\n"
+    );
+
+    // Also detected via 99-lnxmac-uinput.rules when sysfs virtual keyboard is absent.
+    let empty_input = dir.0.join("empty-input");
+    fs::create_dir_all(&empty_input).unwrap();
+    let rules_with_uinput = dir.0.join("rules-with-uinput");
+    fs::create_dir_all(&rules_with_uinput).unwrap();
+    fs::write(
+        rules_with_uinput.join("99-lnxmac-uinput.rules"),
+        "KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"\n",
+    )
+    .unwrap();
+    let mut udev_via_rule = Udev::with_test_env(&i2c_bus, &rules_with_uinput, &udevadm)
+        .with_input_devices_dir(&empty_input)
+        .with_systemctl_bin(&systemctl);
+    let dry_via_rule = apply(&mut udev_via_rule, setting, Mode::DryRun);
+    assert!(!dry_via_rule.has_failures());
+    assert_eq!(dry_via_rule.entries[0].status, Status::WouldChange);
+
+    // Skipped when neither 99-lnxmac-uinput.rules nor virtual keyboard is present.
+    let mut udev_absent = Udev::with_test_env(&i2c_bus, &rules_dir, &udevadm)
+        .with_input_devices_dir(&empty_input)
+        .with_systemctl_bin(&systemctl);
+    let skipped = apply(&mut udev_absent, setting, Mode::Apply);
+    assert!(!skipped.has_failures());
+    assert_eq!(
+        skipped.entries[0].status,
+        Status::Skipped("lnxmac virtual keyboard not present".into())
+    );
+}

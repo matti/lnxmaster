@@ -80,9 +80,22 @@ impl GSettings {
 }
 
 impl Prefs for GSettings {
-    fn skip_reason(&self, schema: &str, _key: &str) -> Option<String> {
+    fn skip_reason(&self, schema: &str, key: &str) -> Option<String> {
         if schema == "org.gnome.mutter" && self.run(&["list-keys", schema]).is_err() {
             return Some("GNOME Mutter schema not installed".into());
+        }
+        if schema == "org.gnome.desktop.peripherals.touchpad"
+            && key == "disable-while-typing-timeout"
+        {
+            match self.run(&["list-keys", schema]) {
+                Ok(out) if out.lines().any(|line| line.trim() == key) => {}
+                _ => {
+                    return Some(
+                        "GNOME touchpad schema does not support disable-while-typing-timeout"
+                            .into(),
+                    );
+                }
+            }
         }
         None
     }

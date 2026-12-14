@@ -435,8 +435,11 @@ pub const SETTINGS: &[Setting] = &[
     keyboard("delay", Uint(225), Immediate, "Delay before repeat: 225 ms (GNOME default 500 ms)"),
     keyboard("repeat-interval", Uint(25), Immediate, "Key repeat interval: 25 ms (GNOME default 30 ms)"),
 
-    // Touchpad: modern pads have firmware palm detection; libinput DWT locks touches until lift.
-    touchpad("disable-while-typing", Bool(false), Immediate, "Disable touchpad while typing: off (GNOME default true)"),
+    // Touchpad: enable libinput disable-while-typing with a snappy 250 ms timeout so light
+    // palm/thumb brushes while typing do not move or tap-click the cursor on touchpads that
+    // omit contact size/pressure axes (such as Sensel haptic pads).
+    touchpad("disable-while-typing", Bool(true), Immediate, "Disable touchpad while typing: on (prevents accidental palm movement and taps)"),
+    touchpad("disable-while-typing-timeout", Uint(250), Immediate, "Disable-while-typing timeout: 250 ms (GNOME default 500 ms)"),
 
     // Sound and volume media keys:
     // - Disable desktop event feedback sounds (silences Quick Settings slider feedback).
@@ -527,12 +530,14 @@ pub const SETTINGS: &[Setting] = &[
     user_group("audio", Bool(true), Relogin, "Add user to audio group (keep audio access across VT switches)"),
     user_group("dialout", Bool(true), Relogin, "Add user to dialout group (USB serial / MCU flashing access)"),
 
-    // Hardware power-management quirks (auto-skipped when matching hardware is absent):
+    // Hardware power-management and input quirks (auto-skipped when matching hardware is absent):
     // - Intel DesignWare I2C hosting Sensel haptic touchpad can lock up with controller timed out
     //   across runtime suspend / D3cold transitions.
     // - Goodix USB fingerprint sensor (27c6:659c) resets/re-enumerates across USB autosuspend.
+    // - lnxmac virtual keyboard (uinput) needs ID_INTEGRATION=internal so libinput pairs it for DWT.
     udev("sensel-i2c-no-runtime-pm", Bool(true), Reboot, "Disable runtime PM and D3cold on Intel DesignWare I2C hosting Sensel touchpad"),
     udev("goodix-fprint-no-autosuspend", Bool(true), Immediate, "Disable USB autosuspend on Goodix fingerprint sensor (27c6:659c)"),
+    udev("lnxmac-internal-keyboard", Bool(true), Immediate, "Mark lnxmac virtual keyboard as internal so libinput pairs it for disable-while-typing"),
 
     // Firewall: close FedoraWorkstation's open 1025-65535 and SSH ports on Wi-Fi and public-IP cellular links.
     firewall("enabled", Bool(true), Immediate, "Enable firewalld system firewall"),
@@ -595,7 +600,8 @@ mod tests {
                 .find(|s| s.schema == TOUCHPAD_SCHEMA && s.key == k)
                 .map(|s| &s.value)
         };
-        assert_eq!(get("disable-while-typing"), Some(&Bool(false)));
+        assert_eq!(get("disable-while-typing"), Some(&Bool(true)));
+        assert_eq!(get("disable-while-typing-timeout"), Some(&Uint(250)));
     }
 
     #[test]

@@ -1,13 +1,14 @@
-//! Real udev backend for hardware-specific power-management rules.
+//! Real udev backend for hardware-specific power-management and input rules.
 //!
-//! Currently manages `sensel-i2c-no-runtime-pm`: when a Sensel I2C-HID touchpad (`i2c-SNSL*`)
-//! is attached to an Intel DesignWare I2C controller (`0x8086` PCI parent + `i2c_designware.*`
-//! platform device), installs `/etc/udev/rules.d/99-lnxmaster-sensel-i2c.rules` disabling
-//! runtime PM (`power/control="on"`) and `d3cold_allowed="0"` and reloads udev rules.
+//! Manages:
+//! - `sensel-i2c-no-runtime-pm`: when a Sensel I2C-HID touchpad (`i2c-SNSL*`) is attached to an
+//!   Intel DesignWare I2C controller (`0x8086` PCI parent + `i2c_designware.*` platform device),
+//!   installs `/etc/udev/rules.d/99-lnxmaster-sensel-i2c.rules` disabling runtime PM and D3cold.
+//! - `goodix-fprint-no-autosuspend`: disables USB autosuspend on Goodix fingerprint sensor `27c6:659c`.
+//! - `lnxmac-internal-keyboard`: marks the `lnxmac virtual keyboard` uinput device with
+//!   `ID_INTEGRATION=internal` so libinput pairs it with the built-in touchpad for DWT.
 //!
-//! Deliberately does NOT trigger live PCI/I2C rebinding or write live sysfs attributes on the
-//! touchpad controller; the rule takes effect cleanly on the next reboot. On machines without
-//! matching hardware, the setting is reported as skipped.
+//! On machines without matching hardware/software, each setting is reported as skipped.
 
 use super::Prefs;
 use crate::error::{Error, Result};
@@ -20,12 +21,18 @@ use std::process::{Command, Stdio};
 
 const DEFAULT_I2C_DEVICES_DIR: &str = "/sys/bus/i2c/devices";
 const DEFAULT_USB_DEVICES_DIR: &str = "/sys/bus/usb/devices";
+const DEFAULT_INPUT_DEVICES_DIR: &str = "/sys/class/input";
 const DEFAULT_UDEV_RULES_DIR: &str = "/etc/udev/rules.d";
 const SENSEL_RULE_NAME: &str = "99-lnxmaster-sensel-i2c.rules";
 const GOODIX_FPRINT_RULE_NAME: &str = "99-lnxmaster-goodix-fprint.rules";
+const LNXMAC_KBD_RULE_NAME: &str = "99-lnxmaster-lnxmac-kbd.rules";
+const LNXMAC_UINPUT_RULE_NAME: &str = "99-lnxmac-uinput.rules";
 const INTEL_VENDOR_ID: &str = "0x8086";
 const GOODIX_USB_VENDOR: &str = "27c6";
 const GOODIX_USB_PRODUCT: &str = "659c";
+const LNXMAC_VIRTUAL_KBD_NAME: &str = "lnxmac virtual keyboard";
+const LNXMAC_VENDOR: &str = "1209";
+const LNXMAC_PRODUCT: &str = "4c4d";
 
 /// Discovered Intel DesignWare I2C controller hosting a Sensel I2C-HID touchpad.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,8 +47,10 @@ pub struct SenselI2cController {
 pub struct Udev {
     i2c_devices_dir: PathBuf,
     usb_devices_dir: PathBuf,
+    input_devices_dir: PathBuf,
     udev_rules_dir: PathBuf,
     udevadm_bin: PathBuf,
+    systemctl_bin: PathBuf,
     allow_sudo: bool,
 }
 
@@ -56,8 +65,10 @@ impl Udev {
         Self {
             i2c_devices_dir: PathBuf::from(DEFAULT_I2C_DEVICES_DIR),
             usb_devices_dir: PathBuf::from(DEFAULT_USB_DEVICES_DIR),
+            input_devices_dir: PathBuf::from(DEFAULT_INPUT_DEVICES_DIR),
             udev_rules_dir: PathBuf::from(DEFAULT_UDEV_RULES_DIR),
             udevadm_bin: PathBuf::from("udevadm"),
+            systemctl_bin: PathBuf::from("systemctl"),
             allow_sudo: true,
         }
     }
@@ -72,8 +83,10 @@ impl Udev {
         Self {
             i2c_devices_dir: i2c_devices_dir.into(),
             usb_devices_dir: PathBuf::new(),
+            input_devices_dir: PathBuf::new(),
             udev_rules_dir: udev_rules_dir.into(),
             udevadm_bin: udevadm_bin.into(),
+            systemctl_bin: PathBuf::new(),
             allow_sudo: false,
         }
     }
@@ -83,12 +96,26 @@ impl Udev {
         self
     }
 
+    pub fn with_input_devices_dir(mut self, input_devices_dir: impl Into<PathBuf>) -> Self {
+        self.input_devices_dir = input_devices_dir.into();
+        self
+    }
+
+    pub fn with_systemctl_bin(mut self, systemctl_bin: impl Into<PathBuf>) -> Self {
+        self.systemctl_bin = systemctl_bin.into();
+        self
+    }
+
     pub fn sensel_rule_path(&self) -> PathBuf {
         self.udev_rules_dir.join(SENSEL_RULE_NAME)
     }
 
     pub fn goodix_fprint_rule_path(&self) -> PathBuf {
         self.udev_rules_dir.join(GOODIX_FPRINT_RULE_NAME)
+    }
+
+    pub fn lnxmac_kbd_rule_path(&self) -> PathBuf {
+        self.udev_rules_dir.join(LNXMAC_KBD_RULE_NAME)
     }
 
     fn is_installed(&self) -> bool {
@@ -114,6 +141,26 @@ impl Udev {
 
     fn expected_goodix_fprint_rule() -> String {
         render_goodix_fprint_udev_rules()
+    }
+
+    fn has_lnxmac(&self) -> bool {
+        self.udev_rules_dir.join(LNXMAC_UINPUT_RULE_NAME).exists()
+            || !discover_lnxmac_virtual_keyboards(&self.input_devices_dir).is_empty()
+    }
+
+    fn expected_lnxmac_kbd_rule() -> String {
+        render_lnxmac_kbd_udev_rules()
+    }
+
+    fn try_restart_lnxmac(&self) {
+        if self.systemctl_bin.as_os_str().is_empty()
+            || !binary_exists(&self.systemctl_bin, "--version")
+        {
+            return;
+        }
+        let _ = Command::new(&self.systemctl_bin)
+            .args(["--user", "try-restart", "lnxmac.service"])
+            .status();
     }
 
     fn write_rule_and_reload(
@@ -320,6 +367,9 @@ impl Prefs for Udev {
         {
             return Some("Goodix USB fingerprint sensor (27c6:659c) not present".into());
         }
+        if key == "lnxmac-internal-keyboard" && !self.has_lnxmac() {
+            return Some("lnxmac virtual keyboard not present".into());
+        }
         None
     }
 
@@ -362,6 +412,20 @@ impl Prefs for Udev {
                 });
                 Ok(Some(Value::Bool(rule_ok && live_ok)))
             }
+            "lnxmac-internal-keyboard" => {
+                if !self.has_lnxmac() {
+                    return Ok(Some(Value::Bool(false)));
+                }
+                let path = self.lnxmac_kbd_rule_path();
+                let matches = match fs::read_to_string(&path) {
+                    Ok(actual) => actual == Self::expected_lnxmac_kbd_rule(),
+                    Err(err) if err.kind() == ErrorKind::NotFound => false,
+                    Err(err) => {
+                        return Err(Error(format!("failed to read {}: {err}", path.display())));
+                    }
+                };
+                Ok(Some(Value::Bool(matches)))
+            }
             other => Err(Error(format!("unsupported udev key: {other}"))),
         }
     }
@@ -399,6 +463,20 @@ impl Prefs for Udev {
             ("goodix-fprint-no-autosuspend", Value::Bool(false)) => {
                 let path = self.goodix_fprint_rule_path();
                 self.remove_rule_and_reload(&path)?;
+            }
+            ("lnxmac-internal-keyboard", Value::Bool(true)) => {
+                if !self.has_lnxmac() {
+                    return Err(Error("lnxmac virtual keyboard not found".into()));
+                }
+                let expected = Self::expected_lnxmac_kbd_rule();
+                let path = self.lnxmac_kbd_rule_path();
+                self.write_rule_and_reload(&path, &expected, None)?;
+                self.try_restart_lnxmac();
+            }
+            ("lnxmac-internal-keyboard", Value::Bool(false)) => {
+                let path = self.lnxmac_kbd_rule_path();
+                self.remove_rule_and_reload(&path)?;
+                self.try_restart_lnxmac();
             }
             (other, val) => {
                 return Err(Error(format!("unsupported udev write {other} = {val}")));
@@ -558,6 +636,41 @@ pub fn render_goodix_fprint_udev_rules() -> String {
     )
 }
 
+/// Scan `input_devices_dir` (`/sys/class/input`) for `input*` entries named `lnxmac virtual keyboard`.
+pub fn discover_lnxmac_virtual_keyboards(input_devices_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(input_devices_dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("input") {
+            continue;
+        }
+        let dev_path = entry.path();
+        let Ok(dev_name) = fs::read_to_string(dev_path.join("name")) else {
+            continue;
+        };
+        if dev_name.trim() == LNXMAC_VIRTUAL_KBD_NAME {
+            found.push(dev_path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Render deterministic udev rules marking `lnxmac virtual keyboard` as an internal keyboard.
+pub fn render_lnxmac_kbd_udev_rules() -> String {
+    format!(
+        "# Managed by lnxmaster\n\
+         # Mark lnxmac virtual keyboard as internal so libinput pairs it with the built-in touchpad for disable-while-typing\n\
+         ACTION==\"add|change\", SUBSYSTEM==\"input\", KERNEL==\"event*\", ATTRS{{name}}==\"{LNXMAC_VIRTUAL_KBD_NAME}\", ATTRS{{id/vendor}}==\"{LNXMAC_VENDOR}\", ATTRS{{id/product}}==\"{LNXMAC_PRODUCT}\", ENV{{ID_INTEGRATION}}=\"internal\"\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,6 +689,15 @@ mod tests {
         ));
         assert!(rules.contains(
             "ACTION==\"add|change\", SUBSYSTEM==\"platform\", KERNEL==\"i2c_designware.3\", ATTR{power/control}=\"on\"\n"
+        ));
+    }
+
+    #[test]
+    fn renders_expected_lnxmac_kbd_udev_rules() {
+        let rules = render_lnxmac_kbd_udev_rules();
+        assert!(rules.starts_with("# Managed by lnxmaster\n"));
+        assert!(rules.contains(
+            "ACTION==\"add|change\", SUBSYSTEM==\"input\", KERNEL==\"event*\", ATTRS{name}==\"lnxmac virtual keyboard\", ATTRS{id/vendor}==\"1209\", ATTRS{id/product}==\"4c4d\", ENV{ID_INTEGRATION}=\"internal\"\n"
         ));
     }
 }

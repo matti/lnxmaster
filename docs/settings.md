@@ -16,7 +16,8 @@ GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and
 
 | Key | Type | Value | What and why |
 |---|---|---|---|
-| `disable-while-typing` | `b` (bool) | `false` | Turn off libinput's disable-while-typing lockout (GNOME default `true`, 500 ms timeout). When enabled, any touch starting even 1 ms before the timeout expires is tagged as a palm and ignored permanently until the finger is lifted and placed down again. Modern touchpads (such as Sensel haptic pads) report firmware palm detection (`MT_TOOL_PALM`), and libinput keeps edge-zone palm detection active on its own. |
+| `disable-while-typing` | `b` (bool) | `true` | Enable libinput's disable-while-typing palm rejection (GNOME default `true`). Touchpads that omit contact size/pressure axes (such as the ThinkPad X1 Carbon Gen 14 Sensel haptic pad, which only reports `ABS_MT_TOOL_TYPE`) cannot reject light resting palm or thumb brushes while typing via size/pressure thresholds alone. |
+| `disable-while-typing-timeout` | `u` (uint32) | `250` | Timeout in milliseconds before the touchpad re-enables after typing stops (GNOME default `500`, range `100..5000`). 250 ms covers typing palm brushes without feeling sluggish when reaching for the pad. Skipped on older GNOME schemas that lack this key. |
 
 ## Sound (`org.gnome.desktop.sound`)
 
@@ -145,7 +146,7 @@ Reads supplementary group membership from `/etc/group` (no root required) and ad
 | `audio` | `b` (bool) | `true` | Add the desktop user to the `audio` group so `/dev/snd/*` remains accessible across virtual terminal (`vt`) switches. Without this, switching to an unlogged-in VT causes `systemd-logind` to revoke `uaccess` ACLs, making WirePlumber drop the sound card and GNOME flash a microphone-mute OSD on return. |
 | `dialout` | `b` (bool) | `true` | Add the desktop user to the `dialout` group so USB serial adapters and microcontroller debug units (`/dev/ttyACM*`, `/dev/ttyUSB*`, such as ESP32 USB-Serial/JTAG) can be flashed and monitored without root or ad-hoc ACLs. |
 
-## Hardware power management (`udev`)
+## Hardware power management and input quirks (`udev`)
 
 Hardware-gated udev rules in `/etc/udev/rules.d/` reloaded with `udevadm control --reload-rules`. Skipped automatically on machines without matching hardware.
 
@@ -153,6 +154,7 @@ Hardware-gated udev rules in `/etc/udev/rules.d/` reloaded with `udevadm control
 |---|---|---|---|
 | `sensel-i2c-no-runtime-pm` | `b` (bool) | `true` | When a Sensel I2C-HID touchpad (`i2c-SNSL*`) is attached to an Intel DesignWare I2C controller (`0x8086` PCI parent + `i2c_designware.*`), installs `/etc/udev/rules.d/99-lnxmaster-sensel-i2c.rules` setting `power/control="on"` and `d3cold_allowed="0"` to prevent `i2c_designware` `controller timed out` lockups across D3/runtime-PM transitions. |
 | `goodix-fprint-no-autosuspend` | `b` (bool) | `true` | When a Goodix USB fingerprint sensor (`27c6:659c`) is present, installs `/etc/udev/rules.d/99-lnxmaster-goodix-fprint.rules` setting `ATTR{power/control}="on"` and triggers a `change` uevent so USB autosuspend is disabled immediately without waiting for a reboot. |
+| `lnxmac-internal-keyboard` | `b` (bool) | `true` | When `lnxmac` (`99-lnxmac-uinput.rules` or `lnxmac virtual keyboard`) is present, installs `/etc/udev/rules.d/99-lnxmaster-lnxmac-kbd.rules` setting `ENV{ID_INTEGRATION}="internal"` on the uinput device and restarts `lnxmac.service` (`systemctl --user try-restart`). Because `lnxmac` grabs the physical internal keyboard (`EVIOCGRAB`) and uinput virtual devices lack `ID_BUS`, libinput otherwise fails to pair the virtual keyboard with the built-in touchpad for disable-while-typing. |
 
 ## Firewall (`firewall`)
 
@@ -206,6 +208,7 @@ Checked live on the workstation:
   - `gsettings range org.gnome.desktop.peripherals.keyboard repeat` -> `type b` (boolean, default `true`)
 - Schema: `org.gnome.desktop.peripherals.touchpad`
   - `gsettings range org.gnome.desktop.peripherals.touchpad disable-while-typing` -> `type b` (boolean, default `true`)
+  - `gsettings range org.gnome.desktop.peripherals.touchpad disable-while-typing-timeout` -> `range u 100 5000` (uint32, default `500`)
 - Schema: `org.gnome.settings-daemon.plugins.power`
   - `gsettings range org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type` -> `enum` (`'blank'`, `'suspend'`, `'shutdown'`, `'hibernate'`, `'interactive'`, `'nothing'`, `'logout'`)
   - `gsettings range org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type` -> `enum` (same values)

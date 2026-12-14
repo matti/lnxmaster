@@ -161,8 +161,24 @@ fn system_backends_round_trip_and_idempotency() {
                 "disable-while-typing"
             )
             .unwrap(),
-        Some(Value::Bool(false))
+        Some(Value::Bool(true))
     );
+    let dwt_timeout_skipped = first.entries.iter().any(|e| {
+        e.setting.schema == "org.gnome.desktop.peripherals.touchpad"
+            && e.setting.key == "disable-while-typing-timeout"
+            && matches!(e.status, Status::Skipped(_))
+    });
+    if !dwt_timeout_skipped {
+        assert_eq!(
+            prefs
+                .read(
+                    "org.gnome.desktop.peripherals.touchpad",
+                    "disable-while-typing-timeout"
+                )
+                .unwrap(),
+            Some(Value::Uint(250))
+        );
+    }
     assert_eq!(
         prefs
             .read("org.gnome.desktop.sound", "event-sounds")
