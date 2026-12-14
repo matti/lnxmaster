@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const DEFAULT_OS_RELEASE: &str = "/etc/os-release";
 const DEFAULT_OSTREE_MARKER: &str = "/run/ostree-booted";
 const DEFAULT_SMTPD_CONF: &str = "/etc/opensmtpd/smtpd.conf";
+const DEFAULT_OPENSMTPD_DROPIN: &str = "/etc/systemd/system/opensmtpd.service.d/99-lnxmaster.conf";
 const DEFAULT_ALIASES_PATH: &str = "/etc/aliases";
 const SMTPD_FALLBACK: &str = "/usr/sbin/smtpd";
 const OPENSMTPD_UNIT: &str = "opensmtpd.service";
@@ -37,6 +38,13 @@ table aliases file:/etc/aliases
 action \"local\" maildir \"~/Maildir/INBOX\" alias <aliases>
 
 match from local for local action \"local\"
+";
+
+pub const OPENSMTPD_DROPIN_CONTENTS: &str = "\
+# Managed by lnxmaster
+[Service]
+ProtectHome=false
+ReadWritePaths=-/home
 ";
 
 pub const ZSH_INBOX_BANNER_CONTENTS: &str = "\
@@ -59,6 +67,7 @@ pub struct LocalMail {
     smtpd_bin: PathBuf,
     systemctl_bin: PathBuf,
     smtpd_conf_path: PathBuf,
+    opensmtpd_dropin_path: PathBuf,
     aliases_path: PathBuf,
     zsh_custom_dir: PathBuf,
     maildir_inbox_path: PathBuf,
@@ -82,6 +91,7 @@ impl LocalMail {
             smtpd_bin: resolve_smtpd_bin(),
             systemctl_bin: PathBuf::from("systemctl"),
             smtpd_conf_path: PathBuf::from(DEFAULT_SMTPD_CONF),
+            opensmtpd_dropin_path: PathBuf::from(DEFAULT_OPENSMTPD_DROPIN),
             aliases_path: PathBuf::from(DEFAULT_ALIASES_PATH),
             zsh_custom_dir: detect_zsh_custom_dir(),
             maildir_inbox_path: detect_maildir_inbox_path(),
@@ -107,6 +117,11 @@ impl LocalMail {
         username: impl Into<String>,
     ) -> Self {
         let user = username.into();
+        let smtpd_conf_path = smtpd_conf_path.into();
+        let opensmtpd_dropin_path = smtpd_conf_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("opensmtpd.service.d/99-lnxmaster.conf");
         Self {
             os_release_path: os_release_path.into(),
             ostree_marker_path: ostree_marker_path.into(),
@@ -114,7 +129,8 @@ impl LocalMail {
             dnf_bin: dnf_bin.into(),
             smtpd_bin: smtpd_bin.into(),
             systemctl_bin: systemctl_bin.into(),
-            smtpd_conf_path: smtpd_conf_path.into(),
+            smtpd_conf_path,
+            opensmtpd_dropin_path,
             aliases_path: aliases_path.into(),
             zsh_custom_dir: zsh_custom_dir.into(),
             maildir_inbox_path: maildir_inbox_path.into(),
@@ -125,6 +141,10 @@ impl LocalMail {
 
     pub fn smtpd_conf_path(&self) -> &Path {
         &self.smtpd_conf_path
+    }
+
+    pub fn opensmtpd_dropin_path(&self) -> &Path {
+        &self.opensmtpd_dropin_path
     }
 
     pub fn aliases_path(&self) -> &Path {
@@ -289,6 +309,7 @@ impl LocalMail {
         match self.write_opensmtpd_direct(aliases_contents) {
             Ok(()) => {
                 self.validate_smtpd_conf()?;
+                self.run_systemctl_modify(&["daemon-reload"])?;
                 self.run_systemctl_modify(&["enable", OPENSMTPD_UNIT])?;
                 self.run_systemctl_modify(&["restart", OPENSMTPD_UNIT])
             }
@@ -304,6 +325,10 @@ impl LocalMail {
             fs::create_dir_all(parent)?;
         }
         write_file_atomic(&self.smtpd_conf_path, SMTPD_CONF_CONTENTS)?;
+        if let Some(parent) = self.opensmtpd_dropin_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_file_atomic(&self.opensmtpd_dropin_path, OPENSMTPD_DROPIN_CONTENTS)?;
         if let Some(parent) = self.aliases_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -333,11 +358,14 @@ impl LocalMail {
                     "conf_body=$5\n",
                     "aliases_body=$6\n",
                     "unit=$7\n",
+                    "dropin=$8\n",
+                    "dropin_body=$9\n",
                     "umask 022\n",
-                    "mkdir -p -- \"$(dirname -- \"$conf\")\" \"$(dirname -- \"$aliases\")\"\n",
+                    "mkdir -p -- \"$(dirname -- \"$conf\")\" \"$(dirname -- \"$aliases\")\" \"$(dirname -- \"$dropin\")\"\n",
                     "tmp_conf=$(mktemp \"$conf.XXXXXX\")\n",
                     "tmp_aliases=\"\"\n",
-                    "cleanup() { rm -f -- \"$tmp_conf\" ${tmp_aliases:+\"$tmp_aliases\"}; }\n",
+                    "tmp_dropin=\"\"\n",
+                    "cleanup() { rm -f -- \"$tmp_conf\" ${tmp_aliases:+\"$tmp_aliases\"} ${tmp_dropin:+\"$tmp_dropin\"}; }\n",
                     "trap cleanup EXIT\n",
                     "printf '%s' \"$conf_body\" > \"$tmp_conf\"\n",
                     "chmod 0644 \"$tmp_conf\"\n",
@@ -350,8 +378,15 @@ impl LocalMail {
                     "mv -- \"$tmp_aliases\" \"$aliases\"\n",
                     "tmp_aliases=\"\"\n",
                     "restorecon \"$aliases\" 2>/dev/null || true\n",
+                    "tmp_dropin=$(mktemp \"$dropin.XXXXXX\")\n",
+                    "printf '%s' \"$dropin_body\" > \"$tmp_dropin\"\n",
+                    "chmod 0644 \"$tmp_dropin\"\n",
+                    "mv -- \"$tmp_dropin\" \"$dropin\"\n",
+                    "tmp_dropin=\"\"\n",
+                    "restorecon \"$dropin\" 2>/dev/null || true\n",
                     "trap - EXIT\n",
                     "\"$smtpd_bin\" -n -f \"$conf\"\n",
+                    "\"$systemctl_bin\" daemon-reload\n",
                     "\"$systemctl_bin\" enable \"$unit\"\n",
                     "\"$systemctl_bin\" restart \"$unit\"\n",
                 ),
@@ -364,6 +399,8 @@ impl LocalMail {
             .arg(SMTPD_CONF_CONTENTS)
             .arg(aliases_contents)
             .arg(OPENSMTPD_UNIT)
+            .arg(&self.opensmtpd_dropin_path)
+            .arg(OPENSMTPD_DROPIN_CONTENTS)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -439,6 +476,10 @@ impl Prefs for LocalMail {
                     .ok_or_else(|| Error("cannot determine non-root username".into()))?;
                 let conf_ok = fs::read_to_string(&self.smtpd_conf_path).ok().as_deref()
                     == Some(SMTPD_CONF_CONTENTS);
+                let dropin_ok = fs::read_to_string(&self.opensmtpd_dropin_path)
+                    .ok()
+                    .as_deref()
+                    == Some(OPENSMTPD_DROPIN_CONTENTS);
                 let alias_ok = fs::read_to_string(&self.aliases_path)
                     .ok()
                     .is_some_and(|contents| parse_root_alias(&contents) == Some(user));
@@ -446,7 +487,7 @@ impl Prefs for LocalMail {
                 let enabled = self.service_query("is-enabled")? == "enabled";
                 let active = self.service_query("is-active")? == "active";
                 Ok(Some(Value::Bool(
-                    conf_ok && alias_ok && maildir_ok && enabled && active,
+                    conf_ok && dropin_ok && alias_ok && maildir_ok && enabled && active,
                 )))
             }
             KEY_ZSH_INBOX_BANNER => {

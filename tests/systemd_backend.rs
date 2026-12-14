@@ -962,8 +962,8 @@ fn desktop_input_priority_writes_reloads_and_reverts() {
     let shell_text = fs::read_to_string(&shell_dropin).unwrap();
     assert!(shell_text.contains("CPUWeight=500"));
     assert!(shell_text.contains("IOWeight=500"));
-    assert!(shell_text.contains("MemoryMin=200M"));
-    assert!(shell_text.contains("MemoryLow=512M"));
+    assert!(shell_text.contains("MemoryMin=1G"));
+    assert!(shell_text.contains("MemoryLow=2G"));
     assert!(!shell_text.contains("Nice="));
 
     for path in [&lnxmac_dropin, &nippled_dropin] {

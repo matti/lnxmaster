@@ -3,7 +3,9 @@
 //! `rpm`, `dnf`, `smtpd`, and `systemctl` scripts. Never touches the host OS or invokes `sudo`.
 
 use lnxmaster::apply::{Mode, Status, apply};
-use lnxmaster::prefs::local_mail::{SMTPD_CONF_CONTENTS, ZSH_INBOX_BANNER_CONTENTS};
+use lnxmaster::prefs::local_mail::{
+    OPENSMTPD_DROPIN_CONTENTS, SMTPD_CONF_CONTENTS, ZSH_INBOX_BANNER_CONTENTS,
+};
 use lnxmaster::prefs::{LocalMail, Prefs};
 use lnxmaster::settings::{Effect, LOCAL_MAIL_SCHEMA, Match, Setting};
 use lnxmaster::value::Value;
@@ -211,6 +213,9 @@ case "$cmd" in
       exit 3
     fi
     ;;
+  daemon-reload)
+    printf '%s\n' "$cmd" >> "$LOG"
+    ;;
   enable)
     printf '%s %s\n' "$cmd" "$*" >> "$LOG"
     printf 'enabled\n' > "$ENABLED"
@@ -294,6 +299,10 @@ fn local_mail_full_round_trip_and_idempotency() {
         fs::read_to_string(&smtpd_conf).unwrap(),
         SMTPD_CONF_CONTENTS
     );
+    assert_eq!(
+        fs::read_to_string(prefs.opensmtpd_dropin_path()).unwrap(),
+        OPENSMTPD_DROPIN_CONTENTS
+    );
     assert!(SMTPD_CONF_CONTENTS.contains("maildir \"~/Maildir/INBOX\""));
     assert!(!SMTPD_CONF_CONTENTS.contains("mbox"));
     assert!(!SMTPD_CONF_CONTENTS.contains("listen on"));
@@ -328,7 +337,7 @@ root:\t\ttestuser
     );
     assert_eq!(
         fs::read_to_string(&bins.systemctl_log).unwrap(),
-        "enable opensmtpd.service\nrestart opensmtpd.service\n"
+        "daemon-reload\nenable opensmtpd.service\nrestart opensmtpd.service\n"
     );
 
     // Second apply is completely idempotent and runs no package/service writes.

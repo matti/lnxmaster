@@ -52,6 +52,16 @@ fn system_backends_round_trip_and_idempotency() {
     fs::write(&watermark_path, "15000\n").expect("seed fake watermark_boost_factor value");
     let watermark_scale_path = proc_sys.join("vm/watermark_scale_factor");
     fs::write(&watermark_scale_path, "10\n").expect("seed fake watermark_scale_factor value");
+    let min_free_path = proc_sys.join("vm/min_free_kbytes");
+    fs::write(&min_free_path, "67584\n").expect("seed fake min_free_kbytes value");
+    let vfs_cache_path = proc_sys.join("vm/vfs_cache_pressure");
+    fs::write(&vfs_cache_path, "100\n").expect("seed fake vfs_cache_pressure value");
+    let compaction_path = proc_sys.join("vm/compaction_proactiveness");
+    fs::write(&compaction_path, "20\n").expect("seed fake compaction_proactiveness value");
+    let dirty_bg_path = proc_sys.join("vm/dirty_background_bytes");
+    fs::write(&dirty_bg_path, "0\n").expect("seed fake dirty_background_bytes value");
+    let dirty_bytes_path = proc_sys.join("vm/dirty_bytes");
+    fs::write(&dirty_bytes_path, "0\n").expect("seed fake dirty_bytes value");
     let swappiness_path = proc_sys.join("vm/swappiness");
     fs::write(&swappiness_path, "60\n").expect("seed fake swappiness value");
     let cc_path = proc_sys.join("net/ipv4/tcp_congestion_control");
@@ -294,7 +304,31 @@ fn system_backends_round_trip_and_idempotency() {
         prefs
             .read(SYSCTL_SCHEMA, "vm.watermark_scale_factor")
             .unwrap(),
-        Some(Value::Uint(150))
+        Some(Value::Uint(300))
+    );
+    assert_eq!(
+        prefs.read(SYSCTL_SCHEMA, "vm.min_free_kbytes").unwrap(),
+        Some(Value::Uint(262_144))
+    );
+    assert_eq!(
+        prefs.read(SYSCTL_SCHEMA, "vm.vfs_cache_pressure").unwrap(),
+        Some(Value::Uint(200))
+    );
+    assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "vm.compaction_proactiveness")
+            .unwrap(),
+        Some(Value::Uint(40))
+    );
+    assert_eq!(
+        prefs
+            .read(SYSCTL_SCHEMA, "vm.dirty_background_bytes")
+            .unwrap(),
+        Some(Value::Uint(67_108_864))
+    );
+    assert_eq!(
+        prefs.read(SYSCTL_SCHEMA, "vm.dirty_bytes").unwrap(),
+        Some(Value::Uint(268_435_456))
     );
     assert_eq!(
         prefs.read(SYSCTL_SCHEMA, "vm.swappiness").unwrap(),
@@ -320,7 +354,7 @@ fn system_backends_round_trip_and_idempotency() {
     );
     assert_eq!(
         fs::read_to_string(sysctl_d.join("99-lnxmaster.conf")).unwrap(),
-        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\nvm.page-cluster = 0\nvm.watermark_boost_factor = 0\nvm.watermark_scale_factor = 150\nvm.swappiness = 10\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.conf.default.rp_filter = 2\nnet.core.netdev_max_backlog = 16384\n"
+        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\nvm.page-cluster = 0\nvm.watermark_boost_factor = 0\nvm.watermark_scale_factor = 300\nvm.min_free_kbytes = 262144\nvm.vfs_cache_pressure = 200\nvm.compaction_proactiveness = 40\nvm.dirty_background_bytes = 67108864\nvm.dirty_bytes = 268435456\nvm.swappiness = 10\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.conf.default.rp_filter = 2\nnet.core.netdev_max_backlog = 16384\n"
     );
 
     // Running again is a no-op: every applicable entry is unchanged, non-applicable entries stay skipped.

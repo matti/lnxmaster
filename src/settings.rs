@@ -483,7 +483,12 @@ pub const SETTINGS: &[Setting] = &[
     sysctl("kernel.sysrq", Uint(244), Immediate, "SysRq bitmask: 244 (enable emergency REISUB recovery)"),
     sysctl("vm.page-cluster", Uint(0), Immediate, "Disable swap readahead (0 pages) for low-latency zram page-ins"),
     sysctl("vm.watermark_boost_factor", Uint(0), Immediate, "Disable watermark boost to avoid kswapd reclaim stalls"),
-    sysctl("vm.watermark_scale_factor", Uint(150), Immediate, "Keep ~1.5% RAM free headroom so kswapd/kcompactd defragment before GPU/app allocs stall"),
+    sysctl("vm.watermark_scale_factor", Uint(300), Immediate, "Keep ~3% RAM free headroom so kswapd/kcompactd defragment before GPU/app allocs stall"),
+    sysctl_min("vm.min_free_kbytes", Uint(262_144), Immediate, "Reserve at least 256 MiB free RAM for atomic and GPU high-order allocations"),
+    sysctl("vm.vfs_cache_pressure", Uint(200), Immediate, "Reclaim dentry/inode slab caches aggressively (200) to curb Btrfs slab fragmentation"),
+    sysctl("vm.compaction_proactiveness", Uint(40), Immediate, "Run background kcompactd more proactively (40) to preserve high-order contiguous pages"),
+    sysctl("vm.dirty_background_bytes", Uint(67_108_864), Immediate, "Start background NVMe writeback at 64 MiB dirty data to prevent multi-GiB flush stalls"),
+    sysctl("vm.dirty_bytes", Uint(268_435_456), Immediate, "Cap synchronous dirty page cache at 256 MiB to avoid Btrfs writeback freezes"),
     sysctl("vm.swappiness", Uint(10), Immediate, "Keep active desktop compositor and apps in RAM (swappiness 10)"),
     sysctl("net.ipv4.tcp_congestion_control", Str(Cow::Borrowed("bbr")), Immediate, "TCP congestion control: bbr (better latency and throughput on noisy 5G/Wi-Fi)"),
     sysctl("net.ipv4.conf.default.rp_filter", Uint(2), Immediate, "Default reverse-path filter: 2 (loose mode for multi-uplink probing)"),
@@ -666,10 +671,21 @@ mod tests {
         assert!(backlog.satisfied_by(&Uint(32768)));
         assert!(!backlog.satisfied_by(&Uint(1000)));
 
+        let min_free = SETTINGS
+            .iter()
+            .find(|s| s.schema == SYSCTL_SCHEMA && s.key == "vm.min_free_kbytes")
+            .expect("vm.min_free_kbytes setting present");
+        assert_eq!(min_free.value, Uint(262_144));
+        assert_eq!(min_free.matching, Match::AtLeast);
+
         for (key, expected) in [
             ("vm.page-cluster", 0),
             ("vm.watermark_boost_factor", 0),
-            ("vm.watermark_scale_factor", 150),
+            ("vm.watermark_scale_factor", 300),
+            ("vm.vfs_cache_pressure", 200),
+            ("vm.compaction_proactiveness", 40),
+            ("vm.dirty_background_bytes", 67_108_864),
+            ("vm.dirty_bytes", 268_435_456),
             ("vm.swappiness", 10),
         ] {
             let s = SETTINGS

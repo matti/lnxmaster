@@ -60,17 +60,17 @@ const DEFAULT_TMPFILES_DIR: &str = "/etc/tmpfiles.d";
 const THP_TMPFILES_NAME: &str = "99-lnxmaster-thp.conf";
 const STALE_USER_SLICE_CONTROL_FILES: &[&str] = &["50-MemoryMin.conf", "50-MemoryLow.conf"];
 const URESOURCED_MEMORY_SETTINGS: &[(&str, &str, &str)] = &[
-    ("Global", "MaxMemoryMin", "10%"),
-    ("Global", "MaxMemoryLow", "10%"),
-    ("ActiveUser", "MemoryMin", "250M"),
-    ("ActiveUser", "MemoryLow", "640M"),
-    ("SessionSlice", "MemoryMin", "250M"),
-    ("SessionSlice", "MemoryLow", "640M"),
+    ("Global", "MaxMemoryMin", "15%"),
+    ("Global", "MaxMemoryLow", "20%"),
+    ("ActiveUser", "MemoryMin", "1536M"),
+    ("ActiveUser", "MemoryLow", "2560M"),
+    ("SessionSlice", "MemoryMin", "1536M"),
+    ("SessionSlice", "MemoryLow", "2560M"),
 ];
 const DESKTOP_INPUT_PRIORITY_DROPINS: &[(&str, &str)] = &[
     (
         "org.gnome.Shell@.service.d",
-        "CPUWeight=500\nIOWeight=500\nMemoryMin=200M\nMemoryLow=512M\n",
+        "CPUWeight=500\nIOWeight=500\nMemoryMin=1G\nMemoryLow=2G\n",
     ),
     (
         "lnxmac.service.d",
@@ -1987,20 +1987,28 @@ ActiveCPUWeight=300
         let updated = apply_uresourced_conf(fedora_default);
         assert!(uresourced_conf_ok(&updated));
         assert_eq!(
+            parse_ini_key(&updated, "Global", "MaxMemoryMin").as_deref(),
+            Some("15%")
+        );
+        assert_eq!(
             parse_ini_key(&updated, "Global", "MaxMemoryLow").as_deref(),
-            Some("10%")
+            Some("20%")
+        );
+        assert_eq!(
+            parse_ini_key(&updated, "ActiveUser", "MemoryMin").as_deref(),
+            Some("1536M")
         );
         assert_eq!(
             parse_ini_key(&updated, "ActiveUser", "MemoryLow").as_deref(),
-            Some("640M")
+            Some("2560M")
         );
         assert_eq!(
             parse_ini_key(&updated, "SessionSlice", "MemoryMin").as_deref(),
-            Some("250M")
+            Some("1536M")
         );
         assert_eq!(
             parse_ini_key(&updated, "SessionSlice", "MemoryLow").as_deref(),
-            Some("640M")
+            Some("2560M")
         );
         assert_eq!(
             parse_ini_key(&updated, "AppBoost", "ActiveCPUWeight").as_deref(),
