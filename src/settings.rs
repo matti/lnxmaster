@@ -65,6 +65,7 @@ const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
 const SOUND_SCHEMA: &str = "org.gnome.desktop.sound";
 const MEDIA_KEYS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const POWER_SCHEMA: &str = "org.gnome.settings-daemon.plugins.power";
+const TRACKER_MINER_FILES_SCHEMA: &str = "org.freedesktop.Tracker3.Miner.Files";
 const MUTTER_SCHEMA: &str = "org.gnome.mutter";
 const WM_PREFS_SCHEMA: &str = "org.gnome.desktop.wm.preferences";
 
@@ -140,6 +141,22 @@ const fn power(
 ) -> Setting {
     Setting {
         schema: POWER_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
+const fn tracker_miner_files(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: TRACKER_MINER_FILES_SCHEMA,
         key,
         value,
         matching: Match::Exact,
@@ -457,6 +474,12 @@ pub const SETTINGS: &[Setting] = &[
     power("sleep-inactive-ac-type", Str(Cow::Borrowed("nothing")), Immediate, "Disable automatic suspend on AC power"),
     power("sleep-inactive-battery-type", Str(Cow::Borrowed("nothing")), Immediate, "Disable automatic suspend on battery"),
 
+    // LocalSearch / Tracker3: disable background filesystem indexing and inotify monitors.
+    tracker_miner_files("index-recursive-directories", StrArray(Cow::Borrowed(EMPTY_STR_ARRAY)), Immediate, "Disable recursive LocalSearch/Tracker file indexing"),
+    tracker_miner_files("index-single-directories", StrArray(Cow::Borrowed(EMPTY_STR_ARRAY)), Immediate, "Disable non-recursive LocalSearch/Tracker file indexing"),
+    tracker_miner_files("enable-monitors", Bool(false), Immediate, "Disable LocalSearch/Tracker inotify directory monitors"),
+    tracker_miner_files("crawling-interval", Int(-2), Immediate, "Disable LocalSearch/Tracker crawling (-2 = disabled)"),
+
     // Workspaces: fixed workspaces so startup apps have dedicated slots 1..4 on login.
     mutter("dynamic-workspaces", Bool(false), Immediate, "Use fixed workspaces instead of dynamic workspaces"),
     wm_pref_min("num-workspaces", Int(4), Immediate, "Fixed workspaces: at least 4"),
@@ -520,6 +543,7 @@ pub const SETTINGS: &[Setting] = &[
     systemd("desktop-input-priority", Bool(true), Relogin, "Protect GNOME Shell, lnxmac, and nippled from swap and CPU starvation via user cgroup v2 weights"),
     systemd("thp-defrag-defer", Bool(true), Immediate, "Set transparent_hugepage/defrag to defer so MADV_HUGEPAGE never stalls frames in direct compaction"),
     systemd("fprintd-no-timeout", Bool(true), Immediate, "Keep fprintd running without idle timeout to avoid unlock cold-start delay"),
+    systemd("disable-localsearch", Bool(true), Immediate, "Mask and stop LocalSearch/Tracker3 user services and remove ~/.cache/tracker3 index"),
 
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
     // (rescue shell, SAK fallback, shutdown screen) is legible on high-DPI displays.
@@ -702,6 +726,7 @@ mod tests {
             "desktop-input-priority",
             "thp-defrag-defer",
             "fprintd-no-timeout",
+            "disable-localsearch",
         ] {
             let s = SETTINGS
                 .iter()
@@ -905,6 +930,33 @@ mod tests {
             assert_eq!(SETTINGS[idx].value, Bool(true));
             assert_eq!(SETTINGS[idx].matching, Match::Exact);
             assert_eq!(SETTINGS[idx].effect, Immediate);
+        }
+    }
+
+    #[test]
+    fn localsearch_values_match_spec() {
+        let find = |key| {
+            SETTINGS
+                .iter()
+                .find(|s| s.schema == TRACKER_MINER_FILES_SCHEMA && s.key == key)
+                .unwrap_or_else(|| panic!("missing tracker setting {key}"))
+        };
+        for (key, expected) in [
+            (
+                "index-recursive-directories",
+                StrArray(Cow::Borrowed(EMPTY_STR_ARRAY)),
+            ),
+            (
+                "index-single-directories",
+                StrArray(Cow::Borrowed(EMPTY_STR_ARRAY)),
+            ),
+            ("enable-monitors", Bool(false)),
+            ("crawling-interval", Int(-2)),
+        ] {
+            let s = find(key);
+            assert_eq!(s.value, expected);
+            assert_eq!(s.matching, Match::Exact);
+            assert_eq!(s.effect, Immediate);
         }
     }
 }

@@ -45,6 +45,17 @@ GNOME over D-Bus. Kernel settings (`sysctl`) are applied live to `/proc/sys` and
 | `sleep-inactive-ac-type` | `s` (enum) | `'nothing'` | Never suspend automatically when idle on AC power (GNOME default `'suspend'` after 15 min). Suspending is left to the user. |
 | `sleep-inactive-battery-type` | `s` (enum) | `'nothing'` | Never suspend automatically when idle on battery (GNOME default `'suspend'` after 15 min). Suspending is left to the user (e.g. closing the lid or pressing the power button). |
 
+## LocalSearch / Tracker3 (`org.freedesktop.Tracker3.Miner.Files`)
+
+Fedora 45 defaults `index-recursive-directories` to `['$HOME']`, causing `localsearch-3` to crawl and index multi-million-file archives (such as `~/Migration`) and code repositories, burning CPU, RAM, and kernel dentry/inode slab caches. Disabling it stops background filesystem indexing while keeping app search, GNOME Settings search, and direct Nautilus folder search working.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `index-recursive-directories` | `as` (string array) | `@as []` | Disable recursive LocalSearch/Tracker file indexing (Fedora default `['$HOME']`). |
+| `index-single-directories` | `as` (string array) | `@as []` | Disable non-recursive LocalSearch/Tracker file indexing. |
+| `enable-monitors` | `b` (bool) | `false` | Disable LocalSearch/Tracker inotify directory monitors (default `true`). |
+| `crawling-interval` | `i` (int32) | `-2` | Disable LocalSearch/Tracker crawling (`-2` disables crawling; range `-2..365`, default `-1`). |
+
 ## Workspaces (`org.gnome.mutter`, `org.gnome.desktop.wm.preferences`)
 
 | Key | Type | Value | What and why |
@@ -125,6 +136,7 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `desktop-input-priority` | `b` (bool) | `true` | Install user systemd cgroup v2 drop-ins (`/etc/systemd/user/{org.gnome.Shell@.service,lnxmac.service,nippled.service}.d/99-lnxmaster.conf`) setting `CPUWeight=500`, `IOWeight=500`, `MemoryMin=1G`/`MemoryLow=2G` (GNOME Shell, covering its compositor and Intel `xe` `shmem` buffers), and `Slice=session.slice` + `MemoryMin=16M`/`MemoryLow=32M` (`lnxmac`, `nippled`). Also configures `/etc/uresourced.conf` (`MaxMemoryMin=15%`, `MaxMemoryLow=20%`, `MemoryMin=1536M`, `MemoryLow=2560M` on `ActiveUser` and `SessionSlice`) and removes stale `/etc/systemd/system.control/user.slice.d/50-Memory{Min,Low}.conf` so cgroup v2 hierarchical memory protection actually reaches the compositor and input daemons without setting negative `Nice=` in unprivileged user units. |
 | `thp-defrag-defer` | `b` (bool) | `true` | Set `/sys/kernel/mm/transparent_hugepage/defrag` to `defer` and persist it via `/etc/tmpfiles.d/99-lnxmaster-thp.conf`. Prevents `MADV_HUGEPAGE` allocations (such as Mesa/SpiderMonkey/Firefox) from stalling frames in synchronous direct compaction while holding GPU/compositor locks. Skipped automatically when the sysfs file is absent. |
 | `fprintd-no-timeout` | `b` (bool) | `true` | Install `/etc/systemd/system/fprintd.service.d/99-lnxmaster.conf` running `/usr/libexec/fprintd --no-timeout`, reload systemd, and restart `fprintd.service`. Avoids the ~450 ms D-Bus cold-start and USB sensor reset on every screen unlock and `sudo`. Skipped automatically when `fprintd.service` is not installed. |
+| `disable-localsearch` | `b` (bool) | `true` | Mask and stop the user `localsearch-3.service`, `localsearch-control-3.service`, and `localsearch-writeback-3.service` units (`systemctl --user mask --now`) and delete `~/.cache/tracker3` so the indexer never runs or consumes disk/RAM. Skipped automatically when none of those user units are installed and `~/.cache/tracker3` is absent. |
 
 ## Virtual console (`vconsole`)
 
@@ -217,5 +229,10 @@ Checked live on the workstation:
 - Schema: `org.gnome.settings-daemon.plugins.power`
   - `gsettings range org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type` -> `enum` (`'blank'`, `'suspend'`, `'shutdown'`, `'hibernate'`, `'interactive'`, `'nothing'`, `'logout'`)
   - `gsettings range org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type` -> `enum` (same values)
+- Schema: `org.freedesktop.Tracker3.Miner.Files`
+  - `gsettings range org.freedesktop.Tracker3.Miner.Files index-recursive-directories` -> `type as` (default `['$HOME']`)
+  - `gsettings range org.freedesktop.Tracker3.Miner.Files index-single-directories` -> `type as` (default `[]`)
+  - `gsettings range org.freedesktop.Tracker3.Miner.Files enable-monitors` -> `type b` (default `true`)
+  - `gsettings range org.freedesktop.Tracker3.Miner.Files crawling-interval` -> `range i -2 365` (default `-1`)
 - Changes via `gsettings set` take effect immediately in the active Wayland session without logging
   out or restarting GNOME Shell.

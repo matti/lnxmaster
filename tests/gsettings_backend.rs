@@ -280,6 +280,42 @@ fn system_backends_round_trip_and_idempotency() {
             .unwrap(),
         Some(Value::Str(Cow::Borrowed("nothing")))
     );
+    let tracker_skipped = first.entries.iter().any(|e| {
+        e.setting.schema == "org.freedesktop.Tracker3.Miner.Files"
+            && matches!(e.status, Status::Skipped(_))
+    });
+    if !tracker_skipped {
+        assert_eq!(
+            prefs
+                .read(
+                    "org.freedesktop.Tracker3.Miner.Files",
+                    "index-recursive-directories"
+                )
+                .unwrap(),
+            Some(Value::StrArray(Cow::Borrowed(&[])))
+        );
+        assert_eq!(
+            prefs
+                .read(
+                    "org.freedesktop.Tracker3.Miner.Files",
+                    "index-single-directories"
+                )
+                .unwrap(),
+            Some(Value::StrArray(Cow::Borrowed(&[])))
+        );
+        assert_eq!(
+            prefs
+                .read("org.freedesktop.Tracker3.Miner.Files", "enable-monitors")
+                .unwrap(),
+            Some(Value::Bool(false))
+        );
+        assert_eq!(
+            prefs
+                .read("org.freedesktop.Tracker3.Miner.Files", "crawling-interval")
+                .unwrap(),
+            Some(Value::Int(-2))
+        );
+    }
     assert_eq!(
         prefs
             .read(SYSCTL_SCHEMA, "fs.inotify.max_user_instances")

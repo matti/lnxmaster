@@ -1265,3 +1265,195 @@ fn thp_defrag_defer_skips_applies_and_reverts() {
     assert!(!sd.thp_defrag_tmpfiles_path().exists());
     assert_eq!(fs::read_to_string(&sysfs).unwrap(), "madvise\n");
 }
+
+#[test]
+fn disable_localsearch_skips_applies_and_reverts() {
+    let dir = TempDir::new("disable-localsearch");
+    let etc = dir.0.join("etc/systemd");
+    let home = dir.0.join("home");
+    let user_systemd = home.join(".config/systemd/user");
+    let state_dir = dir.0.join("unit-state");
+    let calls_log = dir.0.join("calls.log");
+    fs::create_dir_all(&etc).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let write_sc = |installed: bool| -> PathBuf {
+        let sc = dir.0.join(if installed {
+            "systemctl-present"
+        } else {
+            "systemctl-absent"
+        });
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+STATE="{state}"
+USER_DIR="{user_dir}"
+CALLS="{calls}"
+INSTALLED="{installed}"
+
+if [ "${{1:-}}" = "--version" ]; then
+  echo "systemd 259"
+  exit 0
+fi
+
+if [ "${{1:-}}" != "--user" ]; then
+  exit 1
+fi
+shift
+
+cmd="${{1:-}}"
+shift || true
+case "$cmd" in
+  list-unit-files)
+    unit="${{2:-}}"
+    if [ "$INSTALLED" = "1" ]; then
+      case "$unit" in
+        localsearch-3.service|localsearch-control-3.service|localsearch-writeback-3.service)
+          if [ -L "$USER_DIR/$unit" ]; then
+            printf '%s masked -\n' "$unit"
+          else
+            printf '%s static -\n' "$unit"
+          fi
+          ;;
+      esac
+    fi
+    exit 0
+    ;;
+  is-enabled)
+    unit="$1"
+    if [ -L "$USER_DIR/$unit" ]; then
+      echo "masked"
+      exit 0
+    fi
+    echo "static"
+    exit 0
+    ;;
+  is-active)
+    unit="$1"
+    if [ -f "$STATE/$unit.active" ]; then
+      cat "$STATE/$unit.active"
+      exit 0
+    fi
+    echo "inactive"
+    exit 3
+    ;;
+  mask)
+    now=0
+    if [ "${{1:-}}" = "--now" ]; then
+      now=1
+      shift
+    fi
+    unit="$1"
+    mkdir -p "$USER_DIR"
+    ln -sfn /dev/null "$USER_DIR/$unit"
+    if [ "$now" = "1" ]; then
+      printf 'inactive\n' > "$STATE/$unit.active"
+      printf 'mask --now %s\n' "$unit" >> "$CALLS"
+    else
+      printf 'mask %s\n' "$unit" >> "$CALLS"
+    fi
+    exit 0
+    ;;
+  unmask)
+    unit="$1"
+    rm -f "$USER_DIR/$unit"
+    printf 'unmask %s\n' "$unit" >> "$CALLS"
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+            state = state_dir.display(),
+            user_dir = user_systemd.display(),
+            calls = calls_log.display(),
+            installed = if installed { "1" } else { "0" },
+        );
+        fs::write(&sc, script).unwrap();
+        fs::set_permissions(&sc, fs::Permissions::from_mode(0o755)).unwrap();
+        sc
+    };
+
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.schema == SYSTEMD_SCHEMA && s.key == "disable-localsearch")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    // Skipped when no LocalSearch units are installed and no cache directory exists.
+    let sc_absent = write_sc(false);
+    let mut sd_absent = Systemd::with_test_env(&etc, &sc_absent).with_home_dir(&home);
+    let skipped = apply(&mut sd_absent, settings, Mode::Apply);
+    assert!(!skipped.has_failures(), "{:?}", skipped.entries);
+    assert_eq!(
+        skipped.entries[0].status,
+        Status::Skipped("LocalSearch/Tracker3 user services not installed".into())
+    );
+
+    // Seed cache directory and active/inactive units.
+    let cache_dir = home.join(".cache/tracker3");
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::write(cache_dir.join("meta.db"), b"fake").unwrap();
+    fs::write(state_dir.join("localsearch-3.service.active"), "active\n").unwrap();
+    fs::write(
+        state_dir.join("localsearch-control-3.service.active"),
+        "inactive\n",
+    )
+    .unwrap();
+    fs::write(
+        state_dir.join("localsearch-writeback-3.service.active"),
+        "inactive\n",
+    )
+    .unwrap();
+
+    let sc_present = write_sc(true);
+    let mut sd = Systemd::with_test_env(&etc, &sc_present).with_home_dir(&home);
+
+    // Dry-run reports WouldChange without masking units or removing ~/.cache/tracker3.
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert!(!dry.has_failures(), "{:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(cache_dir.exists());
+    assert!(!calls_log.exists());
+
+    // First apply masks and stops all three units and removes ~/.cache/tracker3.
+    let first = apply(&mut sd, settings, Mode::Apply);
+    assert!(!first.has_failures(), "{:?}", first.entries);
+    assert_eq!(first.entries[0].status, Status::Changed);
+    assert!(!cache_dir.exists());
+    assert_eq!(
+        fs::read_to_string(&calls_log).unwrap(),
+        "mask --now localsearch-3.service\nmask --now localsearch-control-3.service\nmask --now localsearch-writeback-3.service\n"
+    );
+    for unit in [
+        "localsearch-3.service",
+        "localsearch-control-3.service",
+        "localsearch-writeback-3.service",
+    ] {
+        assert_eq!(
+            fs::read_link(user_systemd.join(unit)).unwrap(),
+            PathBuf::from("/dev/null")
+        );
+    }
+
+    // Second apply is a no-op with no additional systemctl write calls.
+    let second = apply(&mut sd, settings, Mode::Apply);
+    assert!(!second.has_failures(), "{:?}", second.entries);
+    assert_eq!(second.entries[0].status, Status::Unchanged);
+    assert_eq!(
+        fs::read_to_string(&calls_log).unwrap(),
+        "mask --now localsearch-3.service\nmask --now localsearch-control-3.service\nmask --now localsearch-writeback-3.service\n"
+    );
+
+    // Setting false unmasks all three units.
+    let mut revert = setting.clone();
+    revert.value = Value::Bool(false);
+    let reverted = apply(&mut sd, std::slice::from_ref(&revert), Mode::Apply);
+    assert!(!reverted.has_failures(), "{:?}", reverted.entries);
+    assert_eq!(reverted.entries[0].status, Status::Changed);
+    assert_eq!(
+        fs::read_to_string(&calls_log).unwrap(),
+        "mask --now localsearch-3.service\nmask --now localsearch-control-3.service\nmask --now localsearch-writeback-3.service\nunmask localsearch-3.service\nunmask localsearch-control-3.service\nunmask localsearch-writeback-3.service\n"
+    );
+}

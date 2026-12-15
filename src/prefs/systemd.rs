@@ -27,6 +27,12 @@ const IRQBALANCE_UNIT: &str = "irqbalance.service";
 const IRQBALANCE_BIN: &str = "/usr/sbin/irqbalance";
 const FPRINTD_UNIT: &str = "fprintd.service";
 const FPRINTD_BIN: &str = "/usr/libexec/fprintd";
+const LOCALSEARCH_USER_UNITS: &[&str] = &[
+    "localsearch-3.service",
+    "localsearch-control-3.service",
+    "localsearch-writeback-3.service",
+];
+const TRACKER3_CACHE_REL: &str = ".cache/tracker3";
 const IRQBALANCE_BANNED_MODULES: &[&str] = &[
     "intel-lpss",
     "i2c_designware",
@@ -283,6 +289,122 @@ impl Systemd {
         self.thp_defrag_sysfs = sysfs_path.into();
         self.tmpfiles_dir = tmpfiles_dir.into();
         self
+    }
+
+    /// Configures an isolated home directory for `disable-localsearch` tests.
+    pub fn with_home_dir(mut self, home_dir: impl Into<PathBuf>) -> Self {
+        self.home_dir = home_dir.into();
+        self
+    }
+
+    /// Path to `~/.cache/tracker3`.
+    pub fn tracker3_cache_dir(&self) -> PathBuf {
+        self.home_dir.join(TRACKER3_CACHE_REL)
+    }
+
+    fn user_systemd_unit_link(&self, unit: &str) -> PathBuf {
+        self.home_dir.join(".config/systemd/user").join(unit)
+    }
+
+    fn user_unit_installed(&self, unit: &str) -> bool {
+        match Command::new(&self.systemctl_bin)
+            .args(["--user", "list-unit-files", "--no-legend", unit])
+            .output()
+        {
+            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(unit)),
+            _ => false,
+        }
+    }
+
+    fn installed_localsearch_units(&self) -> Vec<&'static str> {
+        LOCALSEARCH_USER_UNITS
+            .iter()
+            .copied()
+            .filter(|unit| self.user_unit_installed(unit))
+            .collect()
+    }
+
+    fn user_unit_is_enabled_state(&self, unit: &str) -> Option<String> {
+        let out = Command::new(&self.systemctl_bin)
+            .args(["--user", "is-enabled", unit])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if text.is_empty() { None } else { Some(text) }
+    }
+
+    fn user_unit_is_masked(&self, unit: &str) -> bool {
+        let link = self.user_systemd_unit_link(unit);
+        if fs::read_link(&link).is_ok_and(|target| target == Path::new("/dev/null")) {
+            return true;
+        }
+        self.user_unit_is_enabled_state(unit).as_deref() == Some("masked")
+    }
+
+    fn user_unit_is_active(&self, unit: &str) -> bool {
+        let Ok(out) = Command::new(&self.systemctl_bin)
+            .args(["--user", "is-active", unit])
+            .output()
+        else {
+            return false;
+        };
+        matches!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "active" | "activating"
+        )
+    }
+
+    fn run_user_systemctl(&self, args: &[&str]) -> Result<()> {
+        let output = Command::new(&self.systemctl_bin)
+            .arg("--user")
+            .args(args)
+            .output()
+            .map_err(|err| {
+                Error(format!(
+                    "failed to run systemctl --user {}: {err}",
+                    args.join(" ")
+                ))
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if stderr.is_empty() {
+            Err(Error(format!(
+                "systemctl --user {} exited with {}",
+                args.join(" "),
+                output.status
+            )))
+        } else {
+            Err(Error(stderr))
+        }
+    }
+
+    fn apply_disable_localsearch(&self, disable: bool) -> Result<()> {
+        let units = self.installed_localsearch_units();
+        if disable {
+            for unit in units {
+                self.run_user_systemctl(&["mask", "--now", unit])?;
+            }
+            let cache_dir = self.tracker3_cache_dir();
+            match fs::remove_dir_all(&cache_dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(Error(format!(
+                        "failed to remove {}: {err}",
+                        cache_dir.display()
+                    )));
+                }
+            }
+        } else {
+            for unit in units {
+                self.run_user_systemctl(&["unmask", unit])?;
+            }
+        }
+        Ok(())
     }
 
     /// Configures isolated swap path, `mkswap` binary, size, and free-space guard for
@@ -1418,6 +1540,12 @@ impl Prefs for Systemd {
         if key == "thp-defrag-defer" && !self.thp_defrag_sysfs.is_file() {
             return Some("transparent_hugepage/defrag not available".into());
         }
+        if key == "disable-localsearch"
+            && self.installed_localsearch_units().is_empty()
+            && !self.tracker3_cache_dir().exists()
+        {
+            return Some("LocalSearch/Tracker3 user services not installed".into());
+        }
         None
     }
 
@@ -1556,6 +1684,14 @@ impl Prefs for Systemd {
                     == self.thp_defrag_tmpfiles_contents();
                 Ok(Some(Value::Bool(live_ok && conf_ok)))
             }
+            "disable-localsearch" => {
+                let units = self.installed_localsearch_units();
+                let units_ok = units
+                    .iter()
+                    .all(|unit| self.user_unit_is_masked(unit) && !self.user_unit_is_active(unit));
+                let cache_gone = !self.tracker3_cache_dir().exists();
+                Ok(Some(Value::Bool(units_ok && cache_gone)))
+            }
             other => Err(Error(format!("unsupported systemd key: {other}"))),
         }
     }
@@ -1684,6 +1820,9 @@ impl Prefs for Systemd {
             }
             ("thp-defrag-defer", Value::Bool(enable)) => {
                 self.apply_thp_defrag(*enable)?;
+            }
+            ("disable-localsearch", Value::Bool(disable)) => {
+                self.apply_disable_localsearch(*disable)?;
             }
             (other, val) => {
                 return Err(Error(format!("unsupported systemd write {other} = {val}")));

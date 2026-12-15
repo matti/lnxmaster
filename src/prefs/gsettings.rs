@@ -84,6 +84,11 @@ impl Prefs for GSettings {
         if schema == "org.gnome.mutter" && self.run(&["list-keys", schema]).is_err() {
             return Some("GNOME Mutter schema not installed".into());
         }
+        if schema == "org.freedesktop.Tracker3.Miner.Files"
+            && self.run(&["list-keys", schema]).is_err()
+        {
+            return Some("LocalSearch/Tracker3 schema not installed".into());
+        }
         if schema == "org.gnome.desktop.peripherals.touchpad"
             && key == "disable-while-typing-timeout"
         {
