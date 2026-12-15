@@ -515,7 +515,7 @@ pub const SETTINGS: &[Setting] = &[
     sysctl("vm.compaction_proactiveness", Uint(40), Immediate, "Run background kcompactd more proactively (40) to preserve high-order contiguous pages"),
     sysctl("vm.dirty_background_bytes", Uint(67_108_864), Immediate, "Start background NVMe writeback at 64 MiB dirty data to prevent multi-GiB flush stalls"),
     sysctl("vm.dirty_bytes", Uint(268_435_456), Immediate, "Cap synchronous dirty page cache at 256 MiB to avoid Btrfs writeback freezes"),
-    sysctl("vm.swappiness", Uint(100), Immediate, "Swap cold background anonymous pages into zram0 (swappiness 100; GNOME Shell protected by cgroup MemoryMin)"),
+    sysctl("vm.swappiness", Uint(10), Immediate, "Keep desktop apps and Intel xe shmem GPU buffers in RAM before swapping to zram0 (swappiness 10)"),
     sysctl("net.ipv4.tcp_congestion_control", Str(Cow::Borrowed("bbr")), Immediate, "TCP congestion control: bbr (better latency and throughput on noisy 5G/Wi-Fi)"),
     sysctl("net.ipv4.conf.default.rp_filter", Uint(2), Immediate, "Default reverse-path filter: 2 (loose mode for multi-uplink probing)"),
     sysctl_min("net.core.netdev_max_backlog", Uint(16384), Immediate, "Network device RX backlog: at least 16384 (prevents softnet drops on 5G/Wi-Fi bursts)"),
@@ -712,7 +712,7 @@ mod tests {
             ("vm.compaction_proactiveness", 40),
             ("vm.dirty_background_bytes", 67_108_864),
             ("vm.dirty_bytes", 268_435_456),
-            ("vm.swappiness", 100),
+            ("vm.swappiness", 10),
         ] {
             let s = SETTINGS
                 .iter()

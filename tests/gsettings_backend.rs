@@ -388,7 +388,7 @@ fn system_backends_round_trip_and_idempotency() {
     );
     assert_eq!(
         prefs.read(SYSCTL_SCHEMA, "vm.swappiness").unwrap(),
-        Some(Value::Uint(100))
+        Some(Value::Uint(10))
     );
     assert_eq!(
         prefs
@@ -410,7 +410,7 @@ fn system_backends_round_trip_and_idempotency() {
     );
     assert_eq!(
         fs::read_to_string(sysctl_d.join("99-lnxmaster.conf")).unwrap(),
-        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\nkernel.panic_on_oops = 1\nkernel.hardlockup_panic = 1\nkernel.panic = 10\nvm.page-cluster = 0\nvm.watermark_boost_factor = 0\nvm.watermark_scale_factor = 100\nvm.min_free_kbytes = 131072\nvm.vfs_cache_pressure = 200\nvm.compaction_proactiveness = 40\nvm.dirty_background_bytes = 67108864\nvm.dirty_bytes = 268435456\nvm.swappiness = 100\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.conf.default.rp_filter = 2\nnet.core.netdev_max_backlog = 16384\n"
+        "# Managed by lnxmaster\nfs.inotify.max_user_instances = 1024\nkernel.sysrq = 244\nkernel.panic_on_oops = 1\nkernel.hardlockup_panic = 1\nkernel.panic = 10\nvm.page-cluster = 0\nvm.watermark_boost_factor = 0\nvm.watermark_scale_factor = 100\nvm.min_free_kbytes = 131072\nvm.vfs_cache_pressure = 200\nvm.compaction_proactiveness = 40\nvm.dirty_background_bytes = 67108864\nvm.dirty_bytes = 268435456\nvm.swappiness = 10\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.conf.default.rp_filter = 2\nnet.core.netdev_max_backlog = 16384\n"
     );
 
     // Running again is a no-op: every applicable entry is unchanged, non-applicable entries stay skipped.
