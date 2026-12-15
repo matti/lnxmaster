@@ -5,6 +5,8 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {WindowMenu} from 'resource:///org/gnome/shell/ui/windowMenu.js';
 
 const LOGIN_WINDOW_MS = 90_000;
 const WARMUP_MS = 15_000;
@@ -444,6 +446,184 @@ function moveWindowToWorkspace(win, workspaceIndex) {
         win.change_workspace(target);
 }
 
+const SUMMON_DBUS_PATH = '/io/github/matti/Lnxmaster';
+const SUMMON_IFACE_XML = `
+<node>
+  <interface name="io.github.matti.Lnxmaster">
+    <method name="SummonWindow">
+      <arg type="b" direction="out" name="found"/>
+    </method>
+    <method name="PinnedWindow">
+      <arg type="t" direction="out" name="window_id"/>
+      <arg type="s" direction="out" name="wm_class"/>
+      <arg type="s" direction="out" name="title"/>
+    </method>
+  </interface>
+</node>
+`;
+
+class SummonWindowController {
+    constructor(sessionState) {
+        this._state = sessionState;
+        if (!('summonWindowId' in this._state))
+            this._state.summonWindowId = null;
+        this._origBuildMenu = null;
+        this._dbus = null;
+    }
+
+    enable() {
+        if (!this._origBuildMenu) {
+            const controller = this;
+            this._origBuildMenu = WindowMenu.prototype._buildMenu;
+            WindowMenu.prototype._buildMenu = function (window) {
+                controller._origBuildMenu.call(this, window);
+                controller._injectMenuItem(this, window);
+            };
+        }
+
+        if (!this._dbus) {
+            this._dbus = Gio.DBusExportedObject.wrapJSObject(SUMMON_IFACE_XML, this);
+            this._dbus.export(Gio.DBus.session, SUMMON_DBUS_PATH);
+        }
+    }
+
+    disable() {
+        if (this._origBuildMenu) {
+            WindowMenu.prototype._buildMenu = this._origBuildMenu;
+            this._origBuildMenu = null;
+        }
+        if (this._dbus) {
+            this._dbus.unexport();
+            this._dbus = null;
+        }
+    }
+
+    _injectMenuItem(menu, window) {
+        if (!window)
+            return;
+        const type = window.get_window_type();
+        if (type === Meta.WindowType.DOCK ||
+            type === Meta.WindowType.DESKTOP ||
+            type === Meta.WindowType.SPLASHSCREEN)
+            return;
+
+        const isPinned =
+            this._state.summonWindowId !== null &&
+            this._state.summonWindowId === window.get_id();
+
+        const item = new PopupMenu.PopupMenuItem('Summon with Double F11');
+        item.setOrnament(isPinned ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+        item.connect('activate', () => {
+            this._togglePinned(window);
+        });
+
+        const items = typeof menu._getMenuItems === 'function' ? menu._getMenuItems() : [];
+        let sepIdx = -1;
+        for (let i = items.length - 1; i >= 0; i--) {
+            if (items[i] instanceof PopupMenu.PopupSeparatorMenuItem) {
+                sepIdx = i;
+                break;
+            }
+        }
+
+        if (sepIdx >= 0) {
+            menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(), sepIdx);
+            menu.addMenuItem(item, sepIdx + 1);
+        } else {
+            menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+            menu.addMenuItem(item);
+        }
+    }
+
+    _findPinnedWindow() {
+        const targetId = this._state.summonWindowId;
+        if (targetId === null || targetId === undefined)
+            return null;
+
+        const windows = typeof global.display.list_all_windows === 'function'
+            ? global.display.list_all_windows()
+            : global.get_window_actors().map(actor => actor.meta_window);
+
+        for (const win of windows) {
+            if (win && win.get_id() === targetId)
+                return win;
+        }
+
+        this._state.summonWindowId = null;
+        return null;
+    }
+
+    _togglePinned(window) {
+        const winId = window.get_id();
+        if (this._state.summonWindowId === winId) {
+            this._state.summonWindowId = null;
+            this._showOsd('window-close-symbolic', 'Double F11 cleared');
+            return;
+        }
+
+        this._state.summonWindowId = winId;
+        const rawTitle = (window.get_title?.() ?? '').trim();
+        const fallback = (window.get_wm_class?.() ?? '').trim() || 'Window';
+        const label = rawTitle || fallback;
+        const shortTitle = label.length > 42 ? `${label.slice(0, 39)}...` : label;
+        this._showOsd('view-pin-symbolic', `Double F11: ${shortTitle}`);
+    }
+
+    PinnedWindow() {
+        const win = this._findPinnedWindow();
+        if (!win)
+            return [0, '', ''];
+        return [win.get_id(), win.get_wm_class() ?? '', win.get_title() ?? ''];
+    }
+
+    SummonWindow() {
+        const win = this._findPinnedWindow();
+        if (!win) {
+            this._showOsd('dialog-information-symbolic', 'No Double F11 window pinned');
+            return false;
+        }
+
+        const timestamp = typeof global.display.get_current_time_roundtrip === 'function'
+            ? global.display.get_current_time_roundtrip()
+            : global.get_current_time();
+
+        const activeWs = global.workspace_manager.get_active_workspace();
+        if (activeWs && !win.is_on_all_workspaces() && win.get_workspace() !== activeWs)
+            win.change_workspace(activeWs);
+
+        if (win.minimized)
+            win.unminimize();
+
+        if (Main.overview.visible)
+            Main.overview.hide();
+
+        if (typeof Main.panel?.closeCalendar === 'function')
+            Main.panel.closeCalendar();
+
+        win.raise();
+        win.activate(timestamp);
+        if (global.display.focus_window !== win && typeof win.focus === 'function')
+            win.focus(timestamp);
+
+        return true;
+    }
+
+    _showOsd(iconName, label) {
+        try {
+            const monitorIndex = typeof global.display.get_current_monitor === 'function'
+                ? global.display.get_current_monitor()
+                : Main.layoutManager.primaryIndex;
+            const icon = Gio.ThemedIcon.new(iconName);
+            if (typeof Main.osdWindowManager.showOne === 'function')
+                Main.osdWindowManager.showOne(monitorIndex, icon, label);
+            else if (typeof Main.osdWindowManager.show === 'function')
+                Main.osdWindowManager.show(monitorIndex, icon, label);
+        } catch (err) {
+            console.debug('lnxmaster summon OSD skipped:', err);
+        }
+    }
+}
+
 export class LnxmasterStartupImpl {
     constructor(sessionState) {
         this._state = sessionState;
@@ -457,11 +637,13 @@ export class LnxmasterStartupImpl {
         this._placedWinWatchers = new Map();
         this._retireTimers = new Map();
         this._brightnessAccel = new BrightnessRepeatAccelerator();
+        this._summonWindow = new SummonWindowController(sessionState);
     }
 
     enable() {
         const state = this._state;
         this._brightnessAccel.enable();
+        this._summonWindow.enable();
 
         const windows = typeof global.display.list_all_windows === 'function'
             ? global.display.list_all_windows()
@@ -525,6 +707,7 @@ export class LnxmasterStartupImpl {
     }
 
     disable() {
+        this._summonWindow.disable();
         this._brightnessAccel.disable();
         this._stopWatching();
         this._cleanupAllWarmups();

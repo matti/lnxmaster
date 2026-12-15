@@ -1,7 +1,7 @@
 {
   "uuid": "lnxmaster@matti.github.io",
   "name": "lnxmaster",
-  "description": "Places lnxmaster startup apps onto their assigned workspaces on login and accelerates slow ACPI brightness key repeat.",
+  "description": "Places lnxmaster startup apps onto their assigned workspaces on login, accelerates slow ACPI brightness key repeat, and lets any window be pinned from its titlebar menu for double-F11 summon.",
   "shell-version": [
     "46",
     "47",

@@ -75,7 +75,7 @@ Launches installed desktop apps at login via `~/.config/autostart/*.desktop` and
 | `slack` | `u` (uint64) | `2` | Autostart Slack (`com.slack.Slack`) and place it on workspace 2 at login. |
 | `vesktop` | `u` (uint64) | `2` | Autostart Vesktop (`dev.vencord.Vesktop`) and place it on workspace 2 at login. |
 | `shotteri` | `b` (bool) | `true` | Autostart Shotteri (`software.finerthings.Shotteri`) hidden in the background (`--hidden`) so capture shortcuts trigger instantaneously without cold GTK startup. |
-| `workspace-extension` | `b` (bool) | `true` | Install and enable `lnxmaster@matti.github.io` in GNOME Shell so autostart entries with `X-Lnxmaster-Workspace` are placed onto their workspaces at login (takes effect on next login on Wayland) and slow ACPI brightness key repeats are smoothly accelerated to match fast keyboard repeat speed. |
+| `workspace-extension` | `b` (bool) | `true` | Install and enable `lnxmaster@matti.github.io` in GNOME Shell so autostart entries with `X-Lnxmaster-Workspace` are placed onto their workspaces at login (takes effect on next login on Wayland), slow ACPI brightness key repeats are smoothly accelerated to match fast keyboard repeat speed, and any window can be pinned from its titlebar context menu (`Summon with Double F11`) to summon it to the current workspace and focus via D-Bus. |
 
 ## Display (`display`)
 
