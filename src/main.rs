@@ -1,4 +1,6 @@
 mod adhd;
+mod kia;
+mod user_units;
 use clap::{ArgAction, Parser};
 use lnxmaster::apply::{Mode, apply};
 use lnxmaster::prefs::SystemPrefs;
@@ -22,6 +24,9 @@ struct Cli {
     /// Install and activate only the opted-in ADHD user services and schedules.
     #[arg(long)]
     adhd: bool,
+    /// Install and start only the local Kia service for graphical sessions.
+    #[arg(long, conflicts_with = "adhd")]
+    kia: bool,
     /// Show what would change without writing anything.
     #[arg(short = 'n', long)]
     dry_run: bool,
@@ -37,8 +42,9 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if cli.adhd {
-        return match adhd::run(cli.dry_run) {
+    if cli.adhd || cli.kia {
+        let run = if cli.kia { kia::run } else { adhd::run };
+        return match run(cli.dry_run) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");

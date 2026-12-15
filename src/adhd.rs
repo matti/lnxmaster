@@ -1,9 +1,6 @@
 //! Explicit opt-in for the user's ADHD installation. No desktop settings are applied.
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
-use std::process::Command;
+use crate::user_units::{control, install};
+use std::{fs, io};
 
 const OWNED: &str = "# Managed by lnxmaster --adhd\n";
 const JOBS: &[(&str, &str, &str)] = &[
@@ -80,58 +77,6 @@ WantedBy=timers.target
     files
 }
 
-fn install(dir: &Path, files: &[(String, String)], dry: bool) -> io::Result<bool> {
-    let mut changes = Vec::new();
-    for (name, data) in files {
-        let path = dir.join(name);
-        if path.is_symlink() {
-            return Err(io::Error::other(format!("Refusing symlink {name}")));
-        }
-        match fs::read_to_string(&path) {
-            Ok(old) if &old == data => continue,
-            Ok(old) if !old.starts_with(OWNED) => {
-                return Err(io::Error::other(format!("Unmanaged unit {name}")));
-            }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => changes.push((path, data)),
-        }
-    }
-    for (path, data) in &changes {
-        println!("Update {}", path.display());
-        if dry {
-            continue;
-        }
-        fs::create_dir_all(dir)?;
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(data.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(tmp, path)?;
-        if fs::read_to_string(path)? != **data {
-            return Err(io::Error::other("Unit verification failed"));
-        }
-    }
-    Ok(!changes.is_empty())
-}
-
-fn control(args: &[&str]) -> io::Result<()> {
-    if !Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .status()?
-        .success()
-    {
-        return Err(io::Error::other(format!(
-            "systemctl --user {args:?} failed"
-        )));
-    }
-    Ok(())
-}
-
 pub fn run(dry: bool) -> io::Result<()> {
     let home = std::env::home_dir().ok_or_else(|| io::Error::other("Missing home"))?;
     let kia = home.join(".local/bin/kia-huolto").is_file()
@@ -153,7 +98,7 @@ pub fn run(dry: bool) -> io::Result<()> {
     }
     let files = units(kia);
     let dir = home.join(".config/systemd/user");
-    let changed = install(&dir, &files, dry)?;
+    let changed = install(&dir, OWNED, &files, dry)?;
     if dry {
         return Ok(());
     }
@@ -198,17 +143,17 @@ mod tests {
     fn scoped_install_is_repeatable_and_preserves_foreign_units() {
         let d = std::env::temp_dir().join(format!("lnxmaster-adhd-{}", std::process::id()));
         let files = units(true);
-        assert!(install(&d, &files, true).unwrap());
+        assert!(install(&d, OWNED, &files, true).unwrap());
         assert!(!d.exists());
         fs::create_dir(&d).unwrap();
         let other = d.join("adhd-telegram.service");
         fs::write(&other, "mine").unwrap();
-        assert!(install(&d, &files, false).is_err());
+        assert!(install(&d, OWNED, &files, false).is_err());
         assert_eq!(fs::read_to_string(&other).unwrap(), "mine");
         assert!(!d.join("adhd.slice").exists());
         fs::remove_file(other).unwrap();
-        assert!(install(&d, &files, false).unwrap());
-        assert!(!install(&d, &files, false).unwrap());
+        assert!(install(&d, OWNED, &files, false).unwrap());
+        assert!(!install(&d, OWNED, &files, false).unwrap());
         fs::remove_dir_all(d).unwrap();
     }
 }
