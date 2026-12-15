@@ -356,6 +356,23 @@ sleep-inactive-battery-type='nothing'\n"
         )
     }
 
+    fn run_grubby_with_sudo(&self, args: &[&str]) -> Result<()> {
+        let status = Command::new("sudo")
+            .arg("--")
+            .arg(&self.grubby_bin)
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(|err| Error(format!("failed to run sudo grubby: {err}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error(format!("sudo grubby exited with {status}")))
+        }
+    }
+
     fn apply_efi_pstore(&self, enable: bool) -> Result<()> {
         let arg_flag = if enable {
             format!("--args={EFI_PSTORE_CMDLINE_ARG}")
@@ -363,6 +380,16 @@ sleep-inactive-battery-type='nothing'\n"
             format!("--remove-args={EFI_PSTORE_CMDLINE_ARG}")
         };
         let args = ["--update-kernel=ALL", arg_flag.as_str()];
+        // Fedora's /usr/bin/grubby script has no `set -e` and exits 0 even after
+        // Permission denied errors, so elevate proactively when cmdline is not writable.
+        let cmdline_unwritable = fs::OpenOptions::new()
+            .write(true)
+            .open(&self.kernel_cmdline_file)
+            .is_err();
+        if self.allow_sudo && cmdline_unwritable {
+            return self.run_grubby_with_sudo(&args);
+        }
+
         let output = Command::new(&self.grubby_bin)
             .args(args)
             .output()
@@ -371,26 +398,8 @@ sleep-inactive-battery-type='nothing'\n"
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if self.allow_sudo
-            && (looks_like_permission_error(&stderr)
-                || fs::OpenOptions::new()
-                    .write(true)
-                    .open(&self.kernel_cmdline_file)
-                    .is_err())
-        {
-            let status = Command::new("sudo")
-                .arg("--")
-                .arg(&self.grubby_bin)
-                .args(args)
-                .stdin(Stdio::inherit())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .status()
-                .map_err(|err| Error(format!("failed to run sudo grubby: {err}")))?;
-            if status.success() {
-                return Ok(());
-            }
-            return Err(Error(format!("sudo grubby exited with {status}")));
+        if self.allow_sudo && looks_like_permission_error(&stderr) {
+            return self.run_grubby_with_sudo(&args);
         }
         if stderr.is_empty() {
             Err(Error(format!("grubby exited with {}", output.status)))
