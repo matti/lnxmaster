@@ -1,3 +1,4 @@
+mod adhd;
 use clap::{ArgAction, Parser};
 use lnxmaster::apply::{Mode, apply};
 use lnxmaster::prefs::SystemPrefs;
@@ -18,6 +19,9 @@ use std::process::ExitCode;
     help_template = "{about-with-newline}\nUsage: {usage}\n\nOptions:\n{options}"
 )]
 struct Cli {
+    /// Install and activate only the opted-in ADHD user services and schedules.
+    #[arg(long)]
+    adhd: bool,
     /// Show what would change without writing anything.
     #[arg(short = 'n', long)]
     dry_run: bool,
@@ -33,6 +37,15 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.adhd {
+        return match adhd::run(cli.dry_run) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mode = if cli.dry_run {
         Mode::DryRun
     } else {
