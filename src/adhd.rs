@@ -46,6 +46,7 @@ UMask=0077
 Environment=PATH=%h/.local/bin:%h/bin:%h/.local/share/mise/installs/node/22/bin:/usr/local/bin:/usr/bin:/bin
 Environment=TZ=Europe/Helsinki TOKIO_WORKER_THREADS=2
 Environment=ADHD_HOME=%h/dev/adhd
+Environment=ADHD_CLAUDE_BIN=%h/.local/bin/claude
 UnsetEnvironment=CODEX_THREAD_ID CODEX_SESSION_ID CLAUDECODE
 ExecStart=%h/.local/bin/{cmd}
 TimeoutStopSec=90s
@@ -185,6 +186,7 @@ mod tests {
                 assert!(body.contains("Europe/Helsinki"));
             } else if name.ends_with(".service") {
                 assert!(body.contains("ConditionPathExists=%h/.config/adhd/linux-active"));
+                assert!(body.contains("ADHD_CLAUDE_BIN=%h/.local/bin/claude"));
                 assert_eq!(
                     body.contains("ExitType=cgroup"),
                     name != "adhd-telegram.service"
