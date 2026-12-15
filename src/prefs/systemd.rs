@@ -27,6 +27,11 @@ const IRQBALANCE_UNIT: &str = "irqbalance.service";
 const IRQBALANCE_BIN: &str = "/usr/sbin/irqbalance";
 const FPRINTD_UNIT: &str = "fprintd.service";
 const FPRINTD_BIN: &str = "/usr/libexec/fprintd";
+const DEFAULT_EFI_PSTORE_PARAM: &str = "/sys/module/efi_pstore/parameters/pstore_disable";
+const DEFAULT_KERNEL_CMDLINE: &str = "/etc/kernel/cmdline";
+const EFI_PSTORE_CMDLINE_ARG: &str = "efi_pstore.pstore_disable=0";
+const DEFAULT_DCONF_DB_DIR: &str = "/etc/dconf/db";
+const GDM_POWER_CONF_NAME: &str = "99-lnxmaster-power";
 const LOCALSEARCH_USER_UNITS: &[&str] = &[
     "localsearch-3.service",
     "localsearch-control-3.service",
@@ -145,6 +150,11 @@ pub struct Systemd {
     uresourced_conf: PathBuf,
     thp_defrag_sysfs: PathBuf,
     tmpfiles_dir: PathBuf,
+    efi_pstore_param: PathBuf,
+    kernel_cmdline_file: PathBuf,
+    grubby_bin: PathBuf,
+    dconf_db_dir: PathBuf,
+    dconf_bin: PathBuf,
     swap_dir: PathBuf,
     mkswap_bin: PathBuf,
     swap_size_bytes: u64,
@@ -190,6 +200,11 @@ impl Systemd {
             uresourced_conf: PathBuf::from(DEFAULT_URESOURCED_CONF),
             thp_defrag_sysfs: PathBuf::from(DEFAULT_THP_DEFRAG_SYSFS),
             tmpfiles_dir: PathBuf::from(DEFAULT_TMPFILES_DIR),
+            efi_pstore_param: PathBuf::from(DEFAULT_EFI_PSTORE_PARAM),
+            kernel_cmdline_file: PathBuf::from(DEFAULT_KERNEL_CMDLINE),
+            grubby_bin: PathBuf::from("grubby"),
+            dconf_db_dir: PathBuf::from(DEFAULT_DCONF_DB_DIR),
+            dconf_bin: PathBuf::from("dconf"),
             swap_dir: PathBuf::from(emergency_swap::DEFAULT_SWAP_DIR),
             mkswap_bin: PathBuf::from("mkswap"),
             swap_size_bytes: emergency_swap::DEFAULT_SWAP_SIZE_BYTES,
@@ -221,6 +236,11 @@ impl Systemd {
             uresourced_conf: etc.join("no-uresourced.conf"),
             thp_defrag_sysfs: etc.join("no-thp-defrag"),
             tmpfiles_dir: etc.join("tmpfiles.d"),
+            efi_pstore_param: etc.join("no-efi-pstore-param"),
+            kernel_cmdline_file: etc.join("no-kernel-cmdline"),
+            grubby_bin: etc.join("no-grubby"),
+            dconf_db_dir: etc.join("no-dconf-db"),
+            dconf_bin: etc.join("no-dconf"),
             swap_dir: etc.join("var-swap"),
             mkswap_bin: etc.join("no-mkswap"),
             swap_size_bytes: 4096,
@@ -295,6 +315,207 @@ impl Systemd {
     pub fn with_home_dir(mut self, home_dir: impl Into<PathBuf>) -> Self {
         self.home_dir = home_dir.into();
         self
+    }
+
+    /// Configures isolated paths and `grubby` binary for `efi-pstore-enable` tests.
+    pub fn with_efi_pstore_env(
+        mut self,
+        efi_pstore_param: impl Into<PathBuf>,
+        kernel_cmdline_file: impl Into<PathBuf>,
+        grubby_bin: impl Into<PathBuf>,
+    ) -> Self {
+        self.efi_pstore_param = efi_pstore_param.into();
+        self.kernel_cmdline_file = kernel_cmdline_file.into();
+        self.grubby_bin = grubby_bin.into();
+        self
+    }
+
+    /// Configures isolated `/etc/dconf/db` directory and `dconf` binary for `gdm-no-suspend` tests.
+    pub fn with_dconf_env(
+        mut self,
+        dconf_db_dir: impl Into<PathBuf>,
+        dconf_bin: impl Into<PathBuf>,
+    ) -> Self {
+        self.dconf_db_dir = dconf_db_dir.into();
+        self.dconf_bin = dconf_bin.into();
+        self
+    }
+
+    /// Path to `/etc/dconf/db/gdm.d/99-lnxmaster-power`.
+    pub fn gdm_power_conf_path(&self) -> PathBuf {
+        self.dconf_db_dir.join("gdm.d").join(GDM_POWER_CONF_NAME)
+    }
+
+    /// Expected contents of `/etc/dconf/db/gdm.d/99-lnxmaster-power`.
+    pub fn gdm_power_conf_contents(&self) -> String {
+        format!(
+            "{CONF_HEADER}\n\
+[org/gnome/settings-daemon/plugins/power]\n\
+sleep-inactive-ac-type='nothing'\n\
+sleep-inactive-battery-type='nothing'\n"
+        )
+    }
+
+    fn apply_efi_pstore(&self, enable: bool) -> Result<()> {
+        let arg_flag = if enable {
+            format!("--args={EFI_PSTORE_CMDLINE_ARG}")
+        } else {
+            format!("--remove-args={EFI_PSTORE_CMDLINE_ARG}")
+        };
+        let args = ["--update-kernel=ALL", arg_flag.as_str()];
+        let output = Command::new(&self.grubby_bin)
+            .args(args)
+            .output()
+            .map_err(|err| Error(format!("failed to run grubby: {err}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if self.allow_sudo
+            && (looks_like_permission_error(&stderr)
+                || fs::OpenOptions::new()
+                    .write(true)
+                    .open(&self.kernel_cmdline_file)
+                    .is_err())
+        {
+            let status = Command::new("sudo")
+                .arg("--")
+                .arg(&self.grubby_bin)
+                .args(args)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map_err(|err| Error(format!("failed to run sudo grubby: {err}")))?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(Error(format!("sudo grubby exited with {status}")));
+        }
+        if stderr.is_empty() {
+            Err(Error(format!("grubby exited with {}", output.status)))
+        } else {
+            Err(Error(stderr))
+        }
+    }
+
+    fn gdm_dconf_is_current(&self) -> Result<bool> {
+        let conf_path = self.gdm_power_conf_path();
+        if read_optional_file(&conf_path)? != self.gdm_power_conf_contents() {
+            return Ok(false);
+        }
+        let compiled_path = self.dconf_db_dir.join("gdm");
+        let Ok(conf_meta) = fs::metadata(&conf_path) else {
+            return Ok(false);
+        };
+        let Ok(compiled_meta) = fs::metadata(&compiled_path) else {
+            return Ok(false);
+        };
+        let Ok(conf_mtime) = conf_meta.modified() else {
+            return Ok(false);
+        };
+        let Ok(compiled_mtime) = compiled_meta.modified() else {
+            return Ok(false);
+        };
+        Ok(compiled_mtime >= conf_mtime)
+    }
+
+    fn run_dconf_update(&self) -> Result<()> {
+        let output = Command::new(&self.dconf_bin)
+            .arg("update")
+            .output()
+            .map_err(|err| Error(format!("failed to run dconf update: {err}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if self.allow_sudo && looks_like_permission_error(&stderr) {
+            let status = Command::new("sudo")
+                .arg("--")
+                .arg(&self.dconf_bin)
+                .arg("update")
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map_err(|err| Error(format!("failed to run sudo dconf update: {err}")))?;
+            if status.success() {
+                return Ok(());
+            }
+            return Err(Error(format!("sudo dconf update exited with {status}")));
+        }
+        if stderr.is_empty() {
+            Err(Error(format!("dconf update exited with {}", output.status)))
+        } else {
+            Err(Error(stderr))
+        }
+    }
+
+    fn apply_gdm_no_suspend(&self, enable: bool) -> Result<()> {
+        let conf_path = self.gdm_power_conf_path();
+        let dir = conf_path
+            .parent()
+            .ok_or_else(|| Error(format!("invalid path: {}", conf_path.display())))?;
+        let contents = self.gdm_power_conf_contents();
+
+        let direct_res = if enable {
+            write_file_direct(dir, &conf_path, &contents)
+        } else {
+            match fs::remove_file(&conf_path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err),
+            }
+        };
+
+        match direct_res {
+            Ok(()) => self.run_dconf_update(),
+            Err(err) if err.kind() == ErrorKind::PermissionDenied && self.allow_sudo => {
+                let status = if enable {
+                    Command::new("sudo")
+                        .args([
+                            "--",
+                            "sh",
+                            "-c",
+                            "umask 022 && mkdir -p -- \"$1\" && tmp=$(mktemp \"$2.XXXXXX\") && printf '%s' \"$3\" > \"$tmp\" && chmod 0644 \"$tmp\" && mv -- \"$tmp\" \"$2\" && \"$4\" update",
+                            "_",
+                        ])
+                        .arg(dir)
+                        .arg(&conf_path)
+                        .arg(&contents)
+                        .arg(&self.dconf_bin)
+                        .stdin(Stdio::inherit())
+                        .stdout(Stdio::inherit())
+                        .stderr(Stdio::inherit())
+                        .status()
+                } else {
+                    Command::new("sudo")
+                        .args([
+                            "--",
+                            "sh",
+                            "-c",
+                            "rm -f -- \"$1\" && \"$2\" update",
+                            "_",
+                        ])
+                        .arg(&conf_path)
+                        .arg(&self.dconf_bin)
+                        .stdin(Stdio::inherit())
+                        .stdout(Stdio::inherit())
+                        .stderr(Stdio::inherit())
+                        .status()
+                }
+                .map_err(|e| Error(format!("failed to run sudo: {e}")))?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(Error(format!("sudo exited with {status}")))
+                }
+            }
+            Err(err) => Err(Error(format!(
+                "failed to update {}: {err}",
+                conf_path.display()
+            ))),
+        }
     }
 
     /// Path to `~/.cache/tracker3`.
@@ -1546,6 +1767,25 @@ impl Prefs for Systemd {
         {
             return Some("LocalSearch/Tracker3 user services not installed".into());
         }
+        if key == "efi-pstore-enable" {
+            if !self.efi_pstore_param.exists() {
+                return Some("efi_pstore kernel parameter not available".into());
+            }
+            if !self.kernel_cmdline_file.is_file() {
+                return Some("/etc/kernel/cmdline not found".into());
+            }
+            if !binary_exists(&self.grubby_bin, "--help") {
+                return Some("grubby not installed".into());
+            }
+        }
+        if key == "gdm-no-suspend" {
+            if !self.dconf_db_dir.join("gdm.d").is_dir() {
+                return Some("GDM dconf directory not found".into());
+            }
+            if !binary_exists(&self.dconf_bin, "help") {
+                return Some("dconf not installed".into());
+            }
+        }
         None
     }
 
@@ -1692,6 +1932,19 @@ impl Prefs for Systemd {
                 let cache_gone = !self.tracker3_cache_dir().exists();
                 Ok(Some(Value::Bool(units_ok && cache_gone)))
             }
+            "efi-pstore-enable" => {
+                let raw = fs::read_to_string(&self.kernel_cmdline_file).map_err(|err| {
+                    Error(format!(
+                        "failed to read {}: {err}",
+                        self.kernel_cmdline_file.display()
+                    ))
+                })?;
+                Ok(Some(Value::Bool(cmdline_has_arg(
+                    &raw,
+                    EFI_PSTORE_CMDLINE_ARG,
+                ))))
+            }
+            "gdm-no-suspend" => Ok(Some(Value::Bool(self.gdm_dconf_is_current()?))),
             other => Err(Error(format!("unsupported systemd key: {other}"))),
         }
     }
@@ -1823,6 +2076,12 @@ impl Prefs for Systemd {
             }
             ("disable-localsearch", Value::Bool(disable)) => {
                 self.apply_disable_localsearch(*disable)?;
+            }
+            ("efi-pstore-enable", Value::Bool(enable)) => {
+                self.apply_efi_pstore(*enable)?;
+            }
+            ("gdm-no-suspend", Value::Bool(enable)) => {
+                self.apply_gdm_no_suspend(*enable)?;
             }
             (other, val) => {
                 return Err(Error(format!("unsupported systemd write {other} = {val}")));
@@ -2057,6 +2316,11 @@ pub fn parse_thp_defrag_active(raw: &str) -> Option<String> {
     None
 }
 
+/// Returns true when `cmdline` contains `arg` as a whitespace-delimited kernel parameter token.
+pub fn cmdline_has_arg(cmdline: &str, arg: &str) -> bool {
+    cmdline.split_whitespace().any(|tok| tok == arg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2168,5 +2432,14 @@ ActiveCPUWeight=300
         );
         assert_eq!(parse_thp_defrag_active("defer\n").as_deref(), Some("defer"));
         assert_eq!(parse_thp_defrag_active(""), None);
+    }
+
+    #[test]
+    fn checks_kernel_cmdline_arg_tokens() {
+        let line = "root=UUID=123 ro rhgb quiet efi_pstore.pstore_disable=0\n";
+        assert!(cmdline_has_arg(line, "efi_pstore.pstore_disable=0"));
+        assert!(!cmdline_has_arg(line, "efi_pstore.pstore_disable=1"));
+        assert!(!cmdline_has_arg(line, "efi_pstore.pstore_disable"));
+        assert!(!cmdline_has_arg("", "efi_pstore.pstore_disable=0"));
     }
 }

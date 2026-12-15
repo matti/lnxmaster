@@ -1457,3 +1457,208 @@ esac
         "mask --now localsearch-3.service\nmask --now localsearch-control-3.service\nmask --now localsearch-writeback-3.service\nunmask localsearch-3.service\nunmask localsearch-control-3.service\nunmask localsearch-writeback-3.service\n"
     );
 }
+
+#[test]
+fn efi_pstore_enable_skips_applies_and_reverts() {
+    let dir = TempDir::new("efi-pstore");
+    let etc = dir.0.join("etc/systemd");
+    let systemctl = dir.0.join("systemctl");
+    fs::write(&systemctl, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.schema == SYSTEMD_SCHEMA && s.key == "efi-pstore-enable")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    // Skipped when efi_pstore param, cmdline, or grubby is absent.
+    let mut sd_absent = Systemd::with_test_env(&etc, &systemctl);
+    let skipped = apply(&mut sd_absent, settings, Mode::Apply);
+    assert!(!skipped.has_failures(), "{:?}", skipped.entries);
+    assert_eq!(
+        skipped.entries[0].status,
+        Status::Skipped("efi_pstore kernel parameter not available".into())
+    );
+
+    let pstore_param = dir
+        .0
+        .join("sys/module/efi_pstore/parameters/pstore_disable");
+    fs::create_dir_all(pstore_param.parent().unwrap()).unwrap();
+    fs::write(&pstore_param, "Y\n").unwrap();
+
+    let cmdline = dir.0.join("etc/kernel/cmdline");
+    fs::create_dir_all(cmdline.parent().unwrap()).unwrap();
+    fs::write(&cmdline, "root=UUID=abc ro rhgb quiet\n").unwrap();
+
+    let calls_log = dir.0.join("grubby-calls.log");
+    let grubby = dir.0.join("grubby");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+CMDLINE="{cmdline}"
+CALLS="{calls}"
+if [ "${{1:-}}" = "--help" ]; then
+  echo "Usage: grubby"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$CALLS"
+for arg in "$@"; do
+  case "$arg" in
+    --args=*)
+      val="${{arg#--args=}}"
+      cur=$(tr '\n' ' ' < "$CMDLINE")
+      printf '%s %s\n' "$cur" "$val" > "$CMDLINE"
+      ;;
+    --remove-args=*)
+      val="${{arg#--remove-args=}}"
+      cur=$(tr ' ' '\n' < "$CMDLINE" | grep -vxF "$val" | tr '\n' ' ')
+      printf '%s\n' "$cur" > "$CMDLINE"
+      ;;
+  esac
+done
+"#,
+        cmdline = cmdline.display(),
+        calls = calls_log.display(),
+    );
+    fs::write(&grubby, script).unwrap();
+    fs::set_permissions(&grubby, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut sd = Systemd::with_test_env(&etc, &systemctl).with_efi_pstore_env(
+        &pstore_param,
+        &cmdline,
+        &grubby,
+    );
+
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert!(!dry.has_failures(), "{:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!calls_log.exists());
+
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert!(!applied.has_failures(), "{:?}", applied.entries);
+    assert_eq!(applied.entries[0].status, Status::Changed);
+    assert!(
+        fs::read_to_string(&cmdline)
+            .unwrap()
+            .contains("efi_pstore.pstore_disable=0")
+    );
+    assert_eq!(
+        fs::read_to_string(&calls_log).unwrap(),
+        "--update-kernel=ALL --args=efi_pstore.pstore_disable=0\n"
+    );
+
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert!(!repeat.has_failures(), "{:?}", repeat.entries);
+    assert_eq!(repeat.entries[0].status, Status::Unchanged);
+
+    let mut revert = setting.clone();
+    revert.value = Value::Bool(false);
+    let reverted = apply(&mut sd, std::slice::from_ref(&revert), Mode::Apply);
+    assert!(!reverted.has_failures(), "{:?}", reverted.entries);
+    assert_eq!(reverted.entries[0].status, Status::Changed);
+    assert!(
+        !fs::read_to_string(&cmdline)
+            .unwrap()
+            .contains("efi_pstore.pstore_disable=0")
+    );
+    assert_eq!(
+        fs::read_to_string(&calls_log).unwrap(),
+        "--update-kernel=ALL --args=efi_pstore.pstore_disable=0\n--update-kernel=ALL --remove-args=efi_pstore.pstore_disable=0\n"
+    );
+}
+
+#[test]
+fn gdm_no_suspend_skips_applies_and_reverts() {
+    let dir = TempDir::new("gdm-no-suspend");
+    let etc = dir.0.join("etc/systemd");
+    let systemctl = dir.0.join("systemctl");
+    fs::write(&systemctl, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let setting = lnxmaster::settings::SETTINGS
+        .iter()
+        .find(|s| s.schema == SYSTEMD_SCHEMA && s.key == "gdm-no-suspend")
+        .unwrap();
+    let settings = std::slice::from_ref(setting);
+
+    let mut sd_absent = Systemd::with_test_env(&etc, &systemctl);
+    let skipped = apply(&mut sd_absent, settings, Mode::Apply);
+    assert!(!skipped.has_failures(), "{:?}", skipped.entries);
+    assert_eq!(
+        skipped.entries[0].status,
+        Status::Skipped("GDM dconf directory not found".into())
+    );
+
+    let dconf_db = dir.0.join("etc/dconf/db");
+    fs::create_dir_all(dconf_db.join("gdm.d")).unwrap();
+    let compiled_gdm = dconf_db.join("gdm");
+    let calls_log = dir.0.join("dconf-calls.log");
+    let dconf_bin = dir.0.join("dconf");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+DB="{db}"
+CALLS="{calls}"
+case "${{1:-}}" in
+  help)
+    echo "Usage: dconf"
+    exit 0
+    ;;
+  update)
+    printf 'update\n' >> "$CALLS"
+    touch "$DB"
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+        db = compiled_gdm.display(),
+        calls = calls_log.display(),
+    );
+    fs::write(&dconf_bin, script).unwrap();
+    fs::set_permissions(&dconf_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut sd = Systemd::with_test_env(&etc, &systemctl).with_dconf_env(&dconf_db, &dconf_bin);
+
+    let dry = apply(&mut sd, settings, Mode::DryRun);
+    assert!(!dry.has_failures(), "{:?}", dry.entries);
+    assert_eq!(dry.entries[0].status, Status::WouldChange);
+    assert!(!sd.gdm_power_conf_path().exists());
+
+    let applied = apply(&mut sd, settings, Mode::Apply);
+    assert!(!applied.has_failures(), "{:?}", applied.entries);
+    assert_eq!(applied.entries[0].status, Status::Changed);
+    assert_eq!(
+        fs::read_to_string(sd.gdm_power_conf_path()).unwrap(),
+        "# Managed by lnxmaster\n[org/gnome/settings-daemon/plugins/power]\nsleep-inactive-ac-type='nothing'\nsleep-inactive-battery-type='nothing'\n"
+    );
+    assert!(compiled_gdm.exists());
+    assert_eq!(fs::read_to_string(&calls_log).unwrap(), "update\n");
+
+    let repeat = apply(&mut sd, settings, Mode::Apply);
+    assert!(!repeat.has_failures(), "{:?}", repeat.entries);
+    assert_eq!(repeat.entries[0].status, Status::Unchanged);
+    assert_eq!(fs::read_to_string(&calls_log).unwrap(), "update\n");
+
+    // Stale compiled database triggers update on next apply.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(sd.gdm_power_conf_path(), sd.gdm_power_conf_contents()).unwrap();
+    let refreshed = apply(&mut sd, settings, Mode::Apply);
+    assert!(!refreshed.has_failures(), "{:?}", refreshed.entries);
+    assert_eq!(refreshed.entries[0].status, Status::Changed);
+    assert_eq!(fs::read_to_string(&calls_log).unwrap(), "update\nupdate\n");
+
+    let mut revert = setting.clone();
+    revert.value = Value::Bool(false);
+    let reverted = apply(&mut sd, std::slice::from_ref(&revert), Mode::Apply);
+    assert!(!reverted.has_failures(), "{:?}", reverted.entries);
+    assert_eq!(reverted.entries[0].status, Status::Changed);
+    assert!(!sd.gdm_power_conf_path().exists());
+    assert_eq!(
+        fs::read_to_string(&calls_log).unwrap(),
+        "update\nupdate\nupdate\n"
+    );
+}

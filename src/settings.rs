@@ -504,6 +504,9 @@ pub const SETTINGS: &[Setting] = &[
     // - Higher netdev_max_backlog prevents softnet RX packet drops on 500-800 Mbps 5G/Wi-Fi NTB bursts.
     sysctl_min("fs.inotify.max_user_instances", Uint(1024), Immediate, "Inotify instances per user: at least 1024 (Linux default 128)"),
     sysctl("kernel.sysrq", Uint(244), Immediate, "SysRq bitmask: 244 (enable emergency REISUB recovery)"),
+    sysctl("kernel.panic_on_oops", Uint(1), Immediate, "Panic on kernel oops so efi_pstore captures crash traces instead of continuing corrupted"),
+    sysctl("kernel.hardlockup_panic", Uint(1), Immediate, "Panic on NMI hard lockup so efi_pstore captures a stack trace instead of hanging silently"),
+    sysctl("kernel.panic", Uint(10), Immediate, "Auto-reboot 10 seconds after a kernel panic once crash dumps are flushed to pstore"),
     sysctl("vm.page-cluster", Uint(0), Immediate, "Disable swap readahead (0 pages) for low-latency zram page-ins"),
     sysctl("vm.watermark_boost_factor", Uint(0), Immediate, "Disable watermark boost to avoid kswapd reclaim stalls"),
     sysctl("vm.watermark_scale_factor", Uint(300), Immediate, "Keep ~3% RAM free headroom so kswapd/kcompactd defragment before GPU/app allocs stall"),
@@ -512,7 +515,7 @@ pub const SETTINGS: &[Setting] = &[
     sysctl("vm.compaction_proactiveness", Uint(40), Immediate, "Run background kcompactd more proactively (40) to preserve high-order contiguous pages"),
     sysctl("vm.dirty_background_bytes", Uint(67_108_864), Immediate, "Start background NVMe writeback at 64 MiB dirty data to prevent multi-GiB flush stalls"),
     sysctl("vm.dirty_bytes", Uint(268_435_456), Immediate, "Cap synchronous dirty page cache at 256 MiB to avoid Btrfs writeback freezes"),
-    sysctl("vm.swappiness", Uint(10), Immediate, "Keep active desktop compositor and apps in RAM (swappiness 10)"),
+    sysctl("vm.swappiness", Uint(100), Immediate, "Swap cold background anonymous pages into zram0 (swappiness 100; GNOME Shell protected by cgroup MemoryMin)"),
     sysctl("net.ipv4.tcp_congestion_control", Str(Cow::Borrowed("bbr")), Immediate, "TCP congestion control: bbr (better latency and throughput on noisy 5G/Wi-Fi)"),
     sysctl("net.ipv4.conf.default.rp_filter", Uint(2), Immediate, "Default reverse-path filter: 2 (loose mode for multi-uplink probing)"),
     sysctl_min("net.core.netdev_max_backlog", Uint(16384), Immediate, "Network device RX backlog: at least 16384 (prevents softnet drops on 5G/Wi-Fi bursts)"),
@@ -544,6 +547,8 @@ pub const SETTINGS: &[Setting] = &[
     systemd("thp-defrag-defer", Bool(true), Immediate, "Set transparent_hugepage/defrag to defer so MADV_HUGEPAGE never stalls frames in direct compaction"),
     systemd("fprintd-no-timeout", Bool(true), Immediate, "Keep fprintd running without idle timeout to avoid unlock cold-start delay"),
     systemd("disable-localsearch", Bool(true), Immediate, "Mask and stop LocalSearch/Tracker3 user services and remove ~/.cache/tracker3 index"),
+    systemd("efi-pstore-enable", Bool(true), Reboot, "Enable efi_pstore via kernel cmdline (efi_pstore.pstore_disable=0) so kernel panics persist to /sys/fs/pstore"),
+    systemd("gdm-no-suspend", Bool(true), Immediate, "Disable automatic idle suspend on the GDM login screen (/etc/dconf/db/gdm.d/99-lnxmaster-power)"),
 
     // Virtual console: readable 16x32 HiDPI fallback font in /etc/vconsole.conf so raw fbcon
     // (rescue shell, SAK fallback, shutdown screen) is legible on high-DPI displays.
@@ -703,6 +708,9 @@ mod tests {
         assert_eq!(min_free.matching, Match::AtLeast);
 
         for (key, expected) in [
+            ("kernel.panic_on_oops", 1),
+            ("kernel.hardlockup_panic", 1),
+            ("kernel.panic", 10),
             ("vm.page-cluster", 0),
             ("vm.watermark_boost_factor", 0),
             ("vm.watermark_scale_factor", 300),
@@ -710,7 +718,7 @@ mod tests {
             ("vm.compaction_proactiveness", 40),
             ("vm.dirty_background_bytes", 67_108_864),
             ("vm.dirty_bytes", 268_435_456),
-            ("vm.swappiness", 10),
+            ("vm.swappiness", 100),
         ] {
             let s = SETTINGS
                 .iter()
@@ -720,13 +728,15 @@ mod tests {
             assert_eq!(s.matching, Match::Exact);
         }
 
-        for key in [
-            "zram-zstd",
-            "nvme-emergency-swap",
-            "desktop-input-priority",
-            "thp-defrag-defer",
-            "fprintd-no-timeout",
-            "disable-localsearch",
+        for (key, expected_effect) in [
+            ("zram-zstd", Reboot),
+            ("nvme-emergency-swap", Immediate),
+            ("desktop-input-priority", Relogin),
+            ("thp-defrag-defer", Immediate),
+            ("fprintd-no-timeout", Immediate),
+            ("disable-localsearch", Immediate),
+            ("efi-pstore-enable", Reboot),
+            ("gdm-no-suspend", Immediate),
         ] {
             let s = SETTINGS
                 .iter()
@@ -734,6 +744,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key} setting present"));
             assert_eq!(s.value, Bool(true));
             assert_eq!(s.matching, Match::Exact);
+            assert_eq!(s.effect, expected_effect);
         }
 
         let kvm_ignore = SETTINGS

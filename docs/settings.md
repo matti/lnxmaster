@@ -91,6 +91,9 @@ Uses `gdbus` to query and apply monitor modes via `org.gnome.Mutter.DisplayConfi
 |---|---|---|---|
 | `fs.inotify.max_user_instances` | `u` (uint64) | `>= 1024` | Maximum inotify instances per user (Linux kernel default `128`). Modern desktops running terminals, IDEs, file watchers and agents easily exceed 128 instances and fail with `Too many open files (os error 24)`. Higher values already configured on the system are left untouched. Persisted in `/etc/sysctl.d/99-lnxmaster.conf` and applied live to `/proc/sys/fs/inotify/max_user_instances`. |
 | `kernel.sysrq` | `u` (uint64) | `244` | SysRq bitmask enabling emergency `REISUB` recovery (`sync`, `remount-ro`, `reboot`/`poweroff`, and `kill` signals; Fedora default is `16`, sync only) in case a kernel driver deadlocks. |
+| `kernel.panic_on_oops` | `u` (uint64) | `1` | Trigger a kernel panic immediately on oops (`1` instead of default `0`) so `efi_pstore` flushes the stack trace before the system continues in a corrupted state. |
+| `kernel.hardlockup_panic` | `u` (uint64) | `1` | Trigger a kernel panic on NMI hard lockup (`1` instead of default `0`) so `efi_pstore` captures a stack trace instead of hanging silently. |
+| `kernel.panic` | `u` (uint64) | `10` | Automatically reboot 10 seconds after a kernel panic once `efi_pstore` has flushed the crash log (`0` hangs forever after panic). |
 | `vm.page-cluster` | `u` (uint64) | `0` | Disable swap readahead (`0` pages instead of kernel default `3`, 8 pages). Zram lives in RAM so readahead wastes CPU decompressing unrelated swap pages and adds page-fault latency spikes. |
 | `vm.watermark_boost_factor` | `u` (uint64) | `0` | Disable `kswapd` watermark boosting (kernel default `15000`) to prevent sudden memory-reclaim bursts from stalling interactive desktop rendering. |
 | `vm.watermark_scale_factor` | `u` (uint64) | `300` | Keep ~3% RAM free headroom (kernel default `10`, ~0.1%) so `kswapd` and `kcompactd` reclaim and defragment in the background before GPU/app high-order allocations stall in synchronous direct compaction. |
@@ -99,7 +102,7 @@ Uses `gdbus` to query and apply monitor modes via `org.gnome.Mutter.DisplayConfi
 | `vm.compaction_proactiveness` | `u` (uint64) | `40` | Run background `kcompactd` more proactively (`40` instead of default `20`) to preserve order-6+ contiguous pages for GPU buffers. |
 | `vm.dirty_background_bytes` | `u` (uint64) | `67108864` | Start background NVMe writeback at 64 MiB dirty data instead of 10% of RAM (~3 GiB), preventing multi-GiB dirty page build-ups that stall Btrfs metadata locks. |
 | `vm.dirty_bytes` | `u` (uint64) | `268435456` | Cap synchronous dirty page cache at 256 MiB instead of 20% of RAM (~6 GiB) so bulk copies throttle before starving interactive frames. |
-| `vm.swappiness` | `u` (uint64) | `10` | Bias memory reclaim away from anonymous pages (`10` instead of default `60`) so GNOME Shell and interactive desktop apps stay resident in RAM instead of paging into `zram0`. |
+| `vm.swappiness` | `u` (uint64) | `100` | Compress cold background anonymous pages into `zram0` proactively (`100` instead of `10`), freeing contiguous RAM for GPU/kernel allocations while GNOME Shell stays pinned via cgroup `MemoryMin`/`MemoryLow`. |
 | `net.ipv4.tcp_congestion_control` | `s` (string) | `'bbr'` | Switch TCP congestion control from `cubic` to `bbr` (kernel auto-loads `tcp_bbr`). Improves throughput stability and lowers bufferbloat latency on variable-latency, noisy, or asymmetric cellular (5G/LTE) and Wi-Fi links. |
 | `net.ipv4.conf.default.rp_filter` | `u` (uint64) | `2` | Set default reverse-path filtering to loose mode (`2`, RFC 3704 feasible path) so multi-uplink probes bound via `SO_BINDTODEVICE` (such as `bestlinkd` probing a secondary Wi-Fi or WWAN link) receive replies reliably across distros. |
 | `net.core.netdev_max_backlog` | `u` (uint64) | `>= 16384` | Per-CPU softnet receive queue backlog (Linux default `1000`). Prevents `rx_dropped` / `softnet_stat` packet drops when `mhi_wwan_mbim` (5G) or Wi-Fi 7 delivers aggregated 32 KB bursts at 500-800+ Mbps via `netif_rx()`. Higher values already configured on the system are left untouched. |
@@ -137,6 +140,8 @@ Persisted as drop-in files in `/etc/systemd/system.conf.d/99-lnxmaster.conf` and
 | `thp-defrag-defer` | `b` (bool) | `true` | Set `/sys/kernel/mm/transparent_hugepage/defrag` to `defer` and persist it via `/etc/tmpfiles.d/99-lnxmaster-thp.conf`. Prevents `MADV_HUGEPAGE` allocations (such as Mesa/SpiderMonkey/Firefox) from stalling frames in synchronous direct compaction while holding GPU/compositor locks. Skipped automatically when the sysfs file is absent. |
 | `fprintd-no-timeout` | `b` (bool) | `true` | Install `/etc/systemd/system/fprintd.service.d/99-lnxmaster.conf` running `/usr/libexec/fprintd --no-timeout`, reload systemd, and restart `fprintd.service`. Avoids the ~450 ms D-Bus cold-start and USB sensor reset on every screen unlock and `sudo`. Skipped automatically when `fprintd.service` is not installed. |
 | `disable-localsearch` | `b` (bool) | `true` | Mask and stop the user `localsearch-3.service`, `localsearch-control-3.service`, and `localsearch-writeback-3.service` units (`systemctl --user mask --now`) and delete `~/.cache/tracker3` so the indexer never runs or consumes disk/RAM. Skipped automatically when none of those user units are installed and `~/.cache/tracker3` is absent. |
+| `efi-pstore-enable` | `b` (bool) | `true` | Persist `efi_pstore.pstore_disable=0` in the kernel command line via `grubby --update-kernel=ALL` (takes effect on next reboot). Fedora disables `efi_pstore` by default (`pstore_disable=Y`), leaving `/sys/fs/pstore` empty after oops/lockup panics. Skipped automatically when `efi_pstore` parameter, `/etc/kernel/cmdline`, or `grubby` is absent. |
+| `gdm-no-suspend` | `b` (bool) | `true` | Write `/etc/dconf/db/gdm.d/99-lnxmaster-power` setting `sleep-inactive-ac-type='nothing'` and `sleep-inactive-battery-type='nothing'` and run `dconf update` so the GDM login greeter does not auto-suspend after 15 minutes if the desktop session crashes while background agents run. Skipped automatically when `/etc/dconf/db/gdm.d` or `dconf` is absent. |
 
 ## Virtual console (`vconsole`)
 
@@ -236,3 +241,9 @@ Checked live on the workstation:
   - `gsettings range org.freedesktop.Tracker3.Miner.Files crawling-interval` -> `range i -2 365` (default `-1`)
 - Changes via `gsettings set` take effect immediately in the active Wayland session without logging
   out or restarting GNOME Shell.
+
+## ADHD user services
+
+The explicit command `lnxmaster --adhd` manages only these jobs. It does not apply the desktop settings. Use `lnxmaster --adhd --dry-run` to preview unit changes. The default desktop command never opts a machine in. Install only after stopping the previous consumer and migrating the state. The private file `~/.config/adhd/linux-active` signals that the old consumer is stopped. Keep it absent on standby machines.
+
+The bot runs in the user manager with a bounded slice. Timers use Helsinki local time with no automatic backlog replay. The bot itself recovers missed morning and night jobs. Kia maintenance jobs require their own binary and project configuration. Logs are private under `~/.local/state/adhd/logs`. For rollback, stop and disable the timers and bot, stop any remaining jobs in the slice, and remove the activation marker before transferring current state back. Never run two Telegram consumers.
