@@ -57,6 +57,8 @@ StandardError=inherit
             service
                 .push_str("Restart=always\nRestartSec=12s\n[Install]\nWantedBy=default.target\n");
         } else {
+            // Scheduled commands can detach workers that must finish after their parent exits.
+            service.push_str("ExitType=cgroup\n");
             files.push((
                 format!("{name}.timer"),
                 format!(
@@ -183,6 +185,10 @@ mod tests {
                 assert!(body.contains("Europe/Helsinki"));
             } else if name.ends_with(".service") {
                 assert!(body.contains("ConditionPathExists=%h/.config/adhd/linux-active"));
+                assert_eq!(
+                    body.contains("ExitType=cgroup"),
+                    name != "adhd-telegram.service"
+                );
             }
         }
     }
