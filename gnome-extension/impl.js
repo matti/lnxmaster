@@ -624,6 +624,74 @@ class SummonWindowController {
     }
 }
 
+export function isWindowAttentionSource(source) {
+    if (!source)
+        return false;
+    if (source.constructor?.name === 'WindowAttentionSource')
+        return true;
+    const gtypeName = source.constructor?.$gtype?.name ?? '';
+    return gtypeName.endsWith('WindowAttentionSource');
+}
+
+// Disconnects GNOME Shell's WindowAttentionHandler so focus-stealing prevention
+// does not emit spurious '"<Window>" is ready' notifications for background apps.
+class WindowAttentionSuppressor {
+    constructor() {
+        this._enabled = false;
+        this._handler = null;
+    }
+
+    enable() {
+        if (this._enabled)
+            return;
+        this._enabled = true;
+
+        const handler = Main.windowAttentionHandler;
+        if (handler && typeof global.display?.disconnectObject === 'function') {
+            global.display.disconnectObject(handler);
+            this._handler = handler;
+        }
+
+        this._dismissExistingSources();
+    }
+
+    disable() {
+        if (!this._enabled)
+            return;
+        this._enabled = false;
+
+        const handler = this._handler;
+        this._handler = null;
+        if (
+            handler &&
+            typeof global.display?.connectObject === 'function' &&
+            typeof handler._onWindowDemandsAttention === 'function'
+        ) {
+            if (typeof global.display.disconnectObject === 'function')
+                global.display.disconnectObject(handler);
+            global.display.connectObject(
+                'window-demands-attention', handler._onWindowDemandsAttention.bind(handler),
+                'window-marked-urgent', handler._onWindowDemandsAttention.bind(handler),
+                handler);
+        }
+    }
+
+    _dismissExistingSources() {
+        const sources = Main.messageTray?.getSources?.();
+        if (!sources)
+            return;
+        for (const source of [...sources]) {
+            if (!isWindowAttentionSource(source))
+                continue;
+            try {
+                source.destroy();
+            } catch (err) {
+                console.debug('lnxmaster window attention cleanup skipped:', err);
+            }
+        }
+    }
+}
+
 export class LnxmasterStartupImpl {
     constructor(sessionState) {
         this._state = sessionState;
@@ -638,12 +706,14 @@ export class LnxmasterStartupImpl {
         this._retireTimers = new Map();
         this._brightnessAccel = new BrightnessRepeatAccelerator();
         this._summonWindow = new SummonWindowController(sessionState);
+        this._windowAttention = new WindowAttentionSuppressor();
     }
 
     enable() {
         const state = this._state;
         this._brightnessAccel.enable();
         this._summonWindow.enable();
+        this._windowAttention.enable();
 
         const windows = typeof global.display.list_all_windows === 'function'
             ? global.display.list_all_windows()
@@ -707,6 +777,7 @@ export class LnxmasterStartupImpl {
     }
 
     disable() {
+        this._windowAttention.disable();
         this._summonWindow.disable();
         this._brightnessAccel.disable();
         this._stopWatching();
