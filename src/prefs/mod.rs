@@ -19,6 +19,7 @@ pub mod sysctl;
 pub mod systemd;
 pub mod udev;
 pub mod vconsole;
+pub mod viewer_3d;
 
 pub use display::Display;
 pub use fedora_codecs::FedoraCodecs;
@@ -34,12 +35,13 @@ pub use sysctl::Sysctl;
 pub use systemd::Systemd;
 pub use udev::Udev;
 pub use vconsole::Vconsole;
+pub use viewer_3d::Viewer3d;
 
 use crate::error::Result;
 use crate::settings::{
     DISPLAY_SCHEMA, FEDORA_CODECS_SCHEMA, FIREWALL_SCHEMA, FLATPAK_SCHEMA, GROUPS_SCHEMA,
     LOCAL_MAIL_SCHEMA, MODPROBE_SCHEMA, PAM_SCHEMA, STARTUP_SCHEMA, SYSCTL_SCHEMA, SYSTEMD_SCHEMA,
-    UDEV_SCHEMA, VCONSOLE_SCHEMA,
+    UDEV_SCHEMA, VCONSOLE_SCHEMA, VIEWER_3D_SCHEMA,
 };
 use crate::value::Value;
 
@@ -73,6 +75,7 @@ pub struct SystemPrefs {
     display: Display,
     pam: Pam,
     local_mail: LocalMail,
+    viewer_3d: Viewer3d,
 }
 
 impl SystemPrefs {
@@ -92,6 +95,7 @@ impl SystemPrefs {
             display: Display::new(),
             pam: Pam::new(),
             local_mail: LocalMail::new(),
+            viewer_3d: Viewer3d::new(),
         }
     }
 
@@ -111,6 +115,7 @@ impl SystemPrefs {
         display: Display,
         pam: Pam,
         local_mail: LocalMail,
+        viewer_3d: Viewer3d,
     ) -> Self {
         Self {
             gsettings,
@@ -127,6 +132,7 @@ impl SystemPrefs {
             display,
             pam,
             local_mail,
+            viewer_3d,
         }
     }
 }
@@ -147,6 +153,7 @@ impl Prefs for SystemPrefs {
             DISPLAY_SCHEMA => self.display.skip_reason(schema, key),
             PAM_SCHEMA => self.pam.skip_reason(schema, key),
             LOCAL_MAIL_SCHEMA => self.local_mail.skip_reason(schema, key),
+            VIEWER_3D_SCHEMA => self.viewer_3d.skip_reason(schema, key),
             _ => self.gsettings.skip_reason(schema, key),
         }
     }
@@ -166,6 +173,7 @@ impl Prefs for SystemPrefs {
             DISPLAY_SCHEMA => self.display.read(schema, key),
             PAM_SCHEMA => self.pam.read(schema, key),
             LOCAL_MAIL_SCHEMA => self.local_mail.read(schema, key),
+            VIEWER_3D_SCHEMA => self.viewer_3d.read(schema, key),
             _ => self.gsettings.read(schema, key),
         }
     }
@@ -185,6 +193,7 @@ impl Prefs for SystemPrefs {
             DISPLAY_SCHEMA => self.display.write(schema, key, value),
             PAM_SCHEMA => self.pam.write(schema, key, value),
             LOCAL_MAIL_SCHEMA => self.local_mail.write(schema, key, value),
+            VIEWER_3D_SCHEMA => self.viewer_3d.write(schema, key, value),
             _ => self.gsettings.write(schema, key, value),
         }
     }

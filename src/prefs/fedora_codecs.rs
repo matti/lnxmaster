@@ -515,7 +515,7 @@ fn default_gstreamer_cache_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".cache/gstreamer-1.0"))
 }
 
-fn command_exists(bin: &Path) -> bool {
+pub(crate) fn command_exists(bin: &Path) -> bool {
     if bin.components().count() > 1 {
         return bin.is_file();
     }

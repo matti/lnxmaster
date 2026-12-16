@@ -59,6 +59,7 @@ pub const STARTUP_SCHEMA: &str = "startup";
 pub const DISPLAY_SCHEMA: &str = "display";
 pub const PAM_SCHEMA: &str = "pam";
 pub const LOCAL_MAIL_SCHEMA: &str = "local-mail";
+pub const VIEWER_3D_SCHEMA: &str = "3d-viewer";
 
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
 const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
@@ -421,6 +422,22 @@ const fn local_mail(
     }
 }
 
+const fn viewer_3d(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: VIEWER_3D_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
 use Effect::{Immediate, Reboot, RelaunchApps, Relogin};
 use Value::{Bool, Int, Str, StrArray, Uint};
 
@@ -598,6 +615,11 @@ pub const SETTINGS: &[Setting] = &[
     local_mail("packages", Bool(true), Immediate, "Install s-nail (mail) and opensmtpd for local system mail"),
     local_mail("opensmtpd-local-only", Bool(true), Immediate, "Configure socket-only OpenSMTPD Maildir delivery (~/Maildir/INBOX) and alias root mail to current user"),
     local_mail("zsh-inbox-banner", Bool(true), Immediate, "Set MAIL to ~/Maildir/INBOX and show local mail headers when opening an interactive zsh terminal"),
+
+    // 3D model viewers: native f3d CLI/thumbnailers, Exhibit user Flatpak + wrapper + MIME defaults, and GNOME Sushi WebGL 2.0 plugin.
+    viewer_3d("f3d", Bool(true), Immediate, "Install native f3d 3D viewer and GNOME Files 3D thumbnailers"),
+    viewer_3d("exhibit", Bool(true), Immediate, "Install Exhibit 3D viewer Flatpak, ~/.local/bin/exhibit wrapper, and 3D MIME defaults"),
+    viewer_3d("sushi-plugin", Bool(true), Immediate, "Install WebGL 2.0 + f3d 3D preview plugin for GNOME Sushi (Files Space preview)"),
 ];
 
 #[cfg(test)]
@@ -960,6 +982,19 @@ mod tests {
         ] {
             let s = find(key);
             assert_eq!(s.value, expected);
+            assert_eq!(s.matching, Match::Exact);
+            assert_eq!(s.effect, Immediate);
+        }
+    }
+
+    #[test]
+    fn viewer_3d_values_match_spec() {
+        for key in ["f3d", "exhibit", "sushi-plugin"] {
+            let s = SETTINGS
+                .iter()
+                .find(|s| s.schema == VIEWER_3D_SCHEMA && s.key == key)
+                .unwrap_or_else(|| panic!("missing 3d-viewer setting {key}"));
+            assert_eq!(s.value, Bool(true));
             assert_eq!(s.matching, Match::Exact);
             assert_eq!(s.effect, Immediate);
         }

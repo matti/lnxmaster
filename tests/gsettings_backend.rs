@@ -4,7 +4,7 @@
 use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{
     Display, FedoraCodecs, Firewall, Flatpak, GSettings, Groups, LocalMail, Modprobe, Pam, Prefs,
-    Startup, Sysctl, SystemPrefs, Systemd, Udev, Vconsole,
+    Startup, Sysctl, SystemPrefs, Systemd, Udev, Vconsole, Viewer3d,
 };
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
@@ -133,6 +133,17 @@ fn system_backends_round_trip_and_idempotency() {
             dir.0.join("no-zsh-custom"),
             dir.0.join("Maildir/INBOX"),
             "testuser",
+        ),
+        Viewer3d::with_test_env(
+            &os_release,
+            dir.0.join("no-ostree"),
+            dir.0.join("no-rpm"),
+            dir.0.join("no-dnf"),
+            dir.0.join("no-flatpak"),
+            dir.0.join("no-xdg-mime"),
+            dir.0.join("exhibit-wrapper"),
+            dir.0.join("no-sushi"),
+            dir.0.join("sushi-plugins"),
         ),
     );
 

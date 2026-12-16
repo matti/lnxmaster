@@ -654,7 +654,7 @@ fn join_lines(lines: &[String]) -> String {
     out
 }
 
-fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_file_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let parent = path
         .parent()

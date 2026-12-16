@@ -220,6 +220,16 @@ Sets up standard Unix local mail (`s-nail` + socket-only `opensmtpd`) so scripts
 | `opensmtpd-local-only` | `b` (bool) | `true` | Create `~/Maildir/INBOX/{cur,new,tmp}` (with SELinux `restorecon`), write `/etc/opensmtpd/smtpd.conf` for local socket Maildir delivery (`action "local" maildir "~/Maildir/INBOX"`, no `listen on` TCP sockets and no outbound `relay`), install `/etc/systemd/system/opensmtpd.service.d/99-lnxmaster.conf` (`ProtectHome=false`, `ReadWritePaths=-/home`) so `mail.maildir` can write into `~/Maildir/INBOX` under Fedora's `ProtectSystem=strict` unit, alias `root` to the active user in `/etc/aliases`, validate with `smtpd -n`, `daemon-reload`, and enable/restart `opensmtpd.service`. |
 | `zsh-inbox-banner` | `b` (bool) | `true` | Install `$ZSH_CUSTOM/99-lnxmaster-mail.zsh` to export `MAIL="$HOME/Maildir/INBOX"` and print `mail -H` headers in interactive zsh terminals whenever `new/` or `cur/` contains messages (completely silent when empty). Compatible with Maildir readers such as `aerc` (`maildir://~/Maildir`). |
 
+## 3D model viewers (`3d-viewer`)
+
+Installs and wires up 3D CAD/mesh viewing and previewing across CLI, desktop, and GNOME Files (`Space` quick preview and thumbnails).
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `f3d` | `b` (bool) | `true` | On mutable Fedora (`rpm`/`dnf`), install the native `f3d` package, providing the `f3d` CLI/GUI viewer and GNOME Files thumbnailers for `.stl`, `.3mf`, `.step`, `.iges`, `.obj`, `.ply`, `.glb`, and related formats. |
+| `exhibit` | `b` (bool) | `true` | Install Flathub `io.github.nokse22.Exhibit` (native GNOME GTK4/Libadwaita 3D viewer) as a user Flatpak, install the `~/.local/bin/exhibit` `--file-forwarding` wrapper, and register Exhibit as the default handler (`xdg-mime default`) for 3D model MIME types (excluding `text/plain`). |
+| `sushi-plugin` | `b` (bool) | `true` | When GNOME Sushi (`/usr/libexec/org.gnome.NautilusPreviewer`) is installed, install lnxmaster's user plugin in `~/.local/share/sushi/plugins-1/` (`f3d.js` + `assets/viewer.html`) for real-time WebGL 2.0 `Space` quick previews of `.stl`, `.3mf`, `.obj`, `.ply`, `.off`, and `.glb` (with headless `f3d` EGL fallback for `.step`/`.iges`/`.fbx` and other formats). |
+
 ## Verification on Fedora Linux 45 (Workstation Edition, GNOME Wayland), 2026-12
 
 Checked live on the workstation:
