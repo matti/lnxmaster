@@ -25,7 +25,7 @@ fn units(kia: bool) -> Vec<(String, String)> {
     let mut files = vec![(
         "adhd.slice".into(),
         format!(
-            "{OWNED}[Unit]\nDescription=ADHD background workload\n[Slice]\nMemoryHigh=3G\nMemoryMax=4G\nMemorySwapMax=512M\nCPUQuota=200%\nCPUWeight=25\nTasksMax=512\n"
+            "{OWNED}[Unit]\nDescription=ADHD background workload\n[Slice]\nMemoryHigh=3G\nMemoryMax=4G\nMemorySwapMax=512M\nCPUQuota=100%\nCPUWeight=25\nIOWeight=10\nTasksMax=512\n"
         ),
     )];
     for &(name, cmd, calendar) in JOBS {
@@ -47,7 +47,9 @@ Environment=ADHD_CLAUDE_BIN=%h/.local/bin/claude
 UnsetEnvironment=CODEX_THREAD_ID CODEX_SESSION_ID CLAUDECODE
 ExecStart=%h/.local/bin/{cmd}
 TimeoutStopSec=90s
-Nice=10
+Nice=15
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle
 StandardOutput=append:%h/.local/state/adhd/logs/{name}.log
 StandardError=inherit
 ");
@@ -124,6 +126,14 @@ mod tests {
         let all = units(true);
         assert_eq!(all.len(), 14);
         assert_eq!(units(false).len(), 10);
+        let slice = all
+            .iter()
+            .find(|(n, _)| n == "adhd.slice")
+            .unwrap()
+            .1
+            .as_str();
+        assert!(slice.contains("CPUQuota=100%"));
+        assert!(slice.contains("IOWeight=10"));
         for (name, body) in &all {
             if let Some(prefix) = name.strip_suffix(".timer") {
                 assert!(all.iter().any(|(n, _)| n == &format!("{prefix}.service")));
@@ -132,6 +142,9 @@ mod tests {
             } else if name.ends_with(".service") {
                 assert!(body.contains("ConditionPathExists=%h/.config/adhd/linux-active"));
                 assert!(body.contains("ADHD_CLAUDE_BIN=%h/.local/bin/claude"));
+                assert!(body.contains("Nice=15"));
+                assert!(body.contains("CPUSchedulingPolicy=batch"));
+                assert!(body.contains("IOSchedulingClass=idle"));
                 assert_eq!(
                     body.contains("ExitType=cgroup"),
                     name != "adhd-telegram.service"
