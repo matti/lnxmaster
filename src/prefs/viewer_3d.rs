@@ -16,7 +16,7 @@ use std::env;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const DEFAULT_OS_RELEASE: &str = "/etc/os-release";
@@ -34,25 +34,32 @@ pub const FLATHUB_REPO_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakr
 pub const SUSHI_PLUGIN_JS: &str = include_str!("../../sushi-3d-plugin/f3d.js");
 pub const SUSHI_VIEWER_HTML: &str = include_str!("../../sushi-3d-plugin/assets/viewer.html");
 
-pub const EXHIBIT_WRAPPER_SCRIPT: &str = "\
-#!/usr/bin/env bash
-set -euo pipefail
+pub const EXHIBIT_WRAPPER_SCRIPT: &str = include_str!("../../exhibit-wrapper/exhibit");
 
-if [ \"$#\" -eq 0 ]; then
-  exec flatpak run --user io.github.nokse22.Exhibit
-fi
-
-args=()
-for arg in \"$@\"; do
-  if [ -e \"$arg\" ]; then
-    args+=(\"@@\" \"$(realpath -- \"$arg\")\" \"@@\")
-  else
-    args+=(\"$arg\")
-  fi
-done
-
-exec flatpak run --user --file-forwarding io.github.nokse22.Exhibit \"${args[@]}\"
-";
+pub fn render_exhibit_desktop_entry(wrapper_path: &Path) -> String {
+    let raw_exec = wrapper_path.display().to_string();
+    let exec_path = if raw_exec.chars().any(char::is_whitespace) {
+        format!("\"{}\"", raw_exec.replace('"', "\\\""))
+    } else {
+        raw_exec
+    };
+    let mime_list = EXHIBIT_MIME_TYPES.join(";");
+    format!(
+        "[Desktop Entry]\n\
+         Name=Exhibit\n\
+         GenericName=3D Model Viewer\n\
+         Exec={exec_path} %U\n\
+         Icon={EXHIBIT_APP_ID}\n\
+         MimeType={mime_list};\n\
+         Terminal=false\n\
+         Type=Application\n\
+         Categories=GTK;Graphics;Science;3DGraphics;Viewer;GNOME;\n\
+         Keywords=fbx;step;stl;3mf;dcm;ex2;gml;obj;3ds;gltf;pbr;rendering;3d-model;3d-viewer;\n\
+         StartupNotify=true\n\
+         StartupWMClass={EXHIBIT_APP_ID}\n\
+         X-Flatpak={EXHIBIT_APP_ID}\n"
+    )
+}
 
 pub const CORE_3D_MIME_TYPES: &[&str] = &[
     "model/stl",
@@ -117,7 +124,9 @@ pub struct Viewer3d {
     dnf_bin: PathBuf,
     flatpak_bin: PathBuf,
     xdg_mime_bin: PathBuf,
+    update_desktop_database_bin: PathBuf,
     exhibit_wrapper_path: PathBuf,
+    exhibit_desktop_path: PathBuf,
     sushi_previewer_path: PathBuf,
     sushi_plugins_dir: PathBuf,
     allow_sudo: bool,
@@ -138,7 +147,9 @@ impl Viewer3d {
             dnf_bin: PathBuf::from("dnf"),
             flatpak_bin: PathBuf::from("flatpak"),
             xdg_mime_bin: PathBuf::from("xdg-mime"),
+            update_desktop_database_bin: PathBuf::from("update-desktop-database"),
             exhibit_wrapper_path: default_exhibit_wrapper_path(),
+            exhibit_desktop_path: default_exhibit_desktop_path(),
             sushi_previewer_path: PathBuf::from(DEFAULT_SUSHI_PREVIEWER),
             sushi_plugins_dir: default_sushi_plugins_dir(),
             allow_sudo: true,
@@ -155,7 +166,9 @@ impl Viewer3d {
         dnf_bin: impl Into<PathBuf>,
         flatpak_bin: impl Into<PathBuf>,
         xdg_mime_bin: impl Into<PathBuf>,
+        update_desktop_database_bin: impl Into<PathBuf>,
         exhibit_wrapper_path: impl Into<PathBuf>,
+        exhibit_desktop_path: impl Into<PathBuf>,
         sushi_previewer_path: impl Into<PathBuf>,
         sushi_plugins_dir: impl Into<PathBuf>,
     ) -> Self {
@@ -166,7 +179,9 @@ impl Viewer3d {
             dnf_bin: dnf_bin.into(),
             flatpak_bin: flatpak_bin.into(),
             xdg_mime_bin: xdg_mime_bin.into(),
+            update_desktop_database_bin: update_desktop_database_bin.into(),
             exhibit_wrapper_path: exhibit_wrapper_path.into(),
+            exhibit_desktop_path: exhibit_desktop_path.into(),
             sushi_previewer_path: sushi_previewer_path.into(),
             sushi_plugins_dir: sushi_plugins_dir.into(),
             allow_sudo: false,
@@ -282,6 +297,11 @@ impl Viewer3d {
         fs::metadata(&self.exhibit_wrapper_path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
     }
 
+    fn exhibit_desktop_ok(&self) -> bool {
+        let expected = render_exhibit_desktop_entry(&self.exhibit_wrapper_path);
+        fs::read_to_string(&self.exhibit_desktop_path).is_ok_and(|s| s == expected)
+    }
+
     fn exhibit_mimes_ok(&self) -> Result<bool> {
         if !command_exists(&self.xdg_mime_bin) {
             return Ok(true);
@@ -348,6 +368,55 @@ impl Viewer3d {
                 self.exhibit_wrapper_path.display()
             ))
         })?;
+        Ok(())
+    }
+
+    fn write_exhibit_desktop(&self) -> Result<()> {
+        let Some(parent) = self.exhibit_desktop_path.parent() else {
+            return Err(Error(format!(
+                "desktop entry path {} has no parent directory",
+                self.exhibit_desktop_path.display()
+            )));
+        };
+        fs::create_dir_all(parent).map_err(|err| {
+            Error(format!(
+                "failed to create directory {}: {err}",
+                parent.display()
+            ))
+        })?;
+        let contents = render_exhibit_desktop_entry(&self.exhibit_wrapper_path);
+        write_file_atomic(&self.exhibit_desktop_path, &contents).map_err(|err| {
+            Error(format!(
+                "failed to write {}: {err}",
+                self.exhibit_desktop_path.display()
+            ))
+        })?;
+        fs::set_permissions(
+            &self.exhibit_desktop_path,
+            fs::Permissions::from_mode(0o644),
+        )
+        .map_err(|err| {
+            Error(format!(
+                "failed to chmod {}: {err}",
+                self.exhibit_desktop_path.display()
+            ))
+        })?;
+        if command_exists(&self.update_desktop_database_bin) {
+            let output = Command::new(&self.update_desktop_database_bin)
+                .arg(parent)
+                .output()
+                .map_err(|err| Error(format!("failed to run update-desktop-database: {err}")))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                if stderr.is_empty() {
+                    return Err(Error(format!(
+                        "update-desktop-database exited with {}",
+                        output.status
+                    )));
+                }
+                return Err(Error(stderr));
+            }
+        }
         Ok(())
     }
 
@@ -421,6 +490,7 @@ impl Prefs for Viewer3d {
             KEY_EXHIBIT => {
                 self.exhibit_app_installed()?
                     && self.exhibit_wrapper_ok()
+                    && self.exhibit_desktop_ok()
                     && self.exhibit_mimes_ok()?
             }
             KEY_SUSHI_PLUGIN => self.sushi_plugin_ok(),
@@ -455,6 +525,9 @@ impl Prefs for Viewer3d {
                 if !self.exhibit_wrapper_ok() {
                     self.write_exhibit_wrapper()?;
                 }
+                if !self.exhibit_desktop_ok() {
+                    self.write_exhibit_desktop()?;
+                }
                 if !self.exhibit_mimes_ok()? {
                     self.set_exhibit_mimes()?;
                 }
@@ -481,6 +554,20 @@ fn default_exhibit_wrapper_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join(".local/bin/exhibit")
+}
+
+fn default_exhibit_desktop_path() -> PathBuf {
+    if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg)
+            .join("applications")
+            .join(EXHIBIT_DESKTOP_ID);
+    }
+    env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join(".local/share/applications")
+        .join(EXHIBIT_DESKTOP_ID)
 }
 
 fn default_sushi_plugins_dir() -> PathBuf {
@@ -526,9 +613,26 @@ mod tests {
     }
 
     #[test]
-    fn exhibit_wrapper_starts_with_bash_shebang_and_file_forwarding() {
-        assert!(EXHIBIT_WRAPPER_SCRIPT.starts_with("#!/usr/bin/env bash\n"));
-        assert!(EXHIBIT_WRAPPER_SCRIPT.contains("flatpak run --user --file-forwarding"));
+    fn exhibit_wrapper_starts_with_python_shebang_and_file_forwarding() {
+        assert!(EXHIBIT_WRAPPER_SCRIPT.starts_with("#!/usr/bin/env python3\n"));
+        assert!(EXHIBIT_WRAPPER_SCRIPT.contains("\"--file-forwarding\""));
         assert!(EXHIBIT_WRAPPER_SCRIPT.ends_with('\n'));
+        assert!(
+            !EXHIBIT_WRAPPER_SCRIPT.contains('\u{2013}')
+                && !EXHIBIT_WRAPPER_SCRIPT.contains('\u{2014}')
+        );
+    }
+
+    #[test]
+    fn exhibit_desktop_entry_points_to_wrapper_and_excludes_text_plain() {
+        let entry = render_exhibit_desktop_entry(Path::new("/home/test/.local/bin/exhibit"));
+        assert!(entry.contains("Exec=/home/test/.local/bin/exhibit %U\n"));
+        assert!(entry.contains("MimeType="));
+        assert!(entry.contains("model/3mf;"));
+        assert!(!entry.contains("text/plain"));
+        assert!(!entry.contains('\u{2013}') && !entry.contains('\u{2014}'));
+
+        let spaced = render_exhibit_desktop_entry(Path::new("/tmp/my bin/exhibit"));
+        assert!(spaced.contains("Exec=\"/tmp/my bin/exhibit\" %U\n"));
     }
 }

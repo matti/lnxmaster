@@ -6,6 +6,7 @@ use lnxmaster::prefs::Prefs;
 use lnxmaster::prefs::viewer_3d::{
     CORE_3D_MIME_TYPES, EXHIBIT_APP_ID, EXHIBIT_DESKTOP_ID, EXHIBIT_MIME_TYPES,
     EXHIBIT_WRAPPER_SCRIPT, SUSHI_PLUGIN_JS, SUSHI_VIEWER_HTML, Viewer3d,
+    render_exhibit_desktop_entry,
 };
 use lnxmaster::settings::{Effect, Match, Setting, VIEWER_3D_SCHEMA};
 use lnxmaster::value::Value;
@@ -208,6 +209,23 @@ exit 2
     (flatpak, fp_log, xdg_mime, mime_db, mime_log)
 }
 
+fn write_mock_update_desktop_database(dir: &Path) -> (PathBuf, PathBuf) {
+    let log = dir.join("update-desktop-db.log");
+    fs::write(&log, "").unwrap();
+    let bin = dir.join("update-desktop-database");
+    write_executable(
+        &bin,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "{}"
+"#,
+            log.display()
+        ),
+    );
+    (bin, log)
+}
+
 #[test]
 fn f3d_exhibit_and_sushi_apply_and_stay_idempotent() {
     let dir = TempDir::new("all-ok");
@@ -216,7 +234,9 @@ fn f3d_exhibit_and_sushi_apply_and_stay_idempotent() {
 
     let (rpm, dnf, dnf_log) = write_mock_rpm_dnf(&dir.0);
     let (flatpak, fp_log, xdg_mime, mime_db, mime_log) = write_mock_flatpak_xdg_mime(&dir.0);
+    let (update_desktop_db, update_desktop_db_log) = write_mock_update_desktop_database(&dir.0);
     let wrapper = dir.0.join("bin/exhibit");
+    let desktop = dir.0.join("applications").join(EXHIBIT_DESKTOP_ID);
     let sushi_bin = dir.0.join("org.gnome.NautilusPreviewer");
     fs::write(&sushi_bin, "#!/bin/sh\n").unwrap();
     let sushi_plugins = dir.0.join("sushi/plugins-1");
@@ -228,7 +248,9 @@ fn f3d_exhibit_and_sushi_apply_and_stay_idempotent() {
         &dnf,
         &flatpak,
         &xdg_mime,
+        &update_desktop_db,
         &wrapper,
+        &desktop,
         &sushi_bin,
         &sushi_plugins,
     );
@@ -242,10 +264,16 @@ fn f3d_exhibit_and_sushi_apply_and_stay_idempotent() {
         dry.entries
     );
     assert!(!wrapper.exists());
+    assert!(!desktop.exists());
     assert!(!sushi_plugins.exists());
     assert!(fs::read_to_string(&dnf_log).unwrap().is_empty());
+    assert!(
+        fs::read_to_string(&update_desktop_db_log)
+            .unwrap()
+            .is_empty()
+    );
 
-    // Real apply installs f3d, Exhibit + wrapper + MIMEs, and Sushi plugin.
+    // Real apply installs f3d, Exhibit + wrapper + desktop entry + MIMEs, and Sushi plugin.
     let first = apply(&mut prefs, VIEWER_SETTINGS, Mode::Apply);
     assert!(!first.has_failures(), "apply failed: {:?}", first.entries);
     assert!(
@@ -270,6 +298,15 @@ fn f3d_exhibit_and_sushi_apply_and_stay_idempotent() {
         wrapper_mode & 0o111,
         0,
         "exhibit wrapper must be executable"
+    );
+
+    assert_eq!(
+        fs::read_to_string(&desktop).unwrap(),
+        render_exhibit_desktop_entry(&wrapper)
+    );
+    assert_eq!(
+        fs::read_to_string(&update_desktop_db_log).unwrap().trim(),
+        desktop.parent().unwrap().display().to_string()
     );
 
     let mime_contents = fs::read_to_string(&mime_db).unwrap();
@@ -311,7 +348,9 @@ fn repairs_drift_in_exhibit_wrapper_mimes_and_sushi_assets() {
 
     let (rpm, dnf, _) = write_mock_rpm_dnf(&dir.0);
     let (flatpak, fp_log, xdg_mime, mime_db, _) = write_mock_flatpak_xdg_mime(&dir.0);
+    let (update_desktop_db, update_desktop_db_log) = write_mock_update_desktop_database(&dir.0);
     let wrapper = dir.0.join("bin/exhibit");
+    let desktop = dir.0.join("applications").join(EXHIBIT_DESKTOP_ID);
     let sushi_bin = dir.0.join("org.gnome.NautilusPreviewer");
     fs::write(&sushi_bin, "#!/bin/sh\n").unwrap();
     let sushi_plugins = dir.0.join("sushi/plugins-1");
@@ -323,7 +362,9 @@ fn repairs_drift_in_exhibit_wrapper_mimes_and_sushi_assets() {
         &dnf,
         &flatpak,
         &xdg_mime,
+        &update_desktop_db,
         &wrapper,
+        &desktop,
         &sushi_bin,
         &sushi_plugins,
     );
@@ -331,9 +372,11 @@ fn repairs_drift_in_exhibit_wrapper_mimes_and_sushi_assets() {
     let first = apply(&mut prefs, VIEWER_SETTINGS, Mode::Apply);
     assert!(!first.has_failures());
     let fp_log_before = fs::read_to_string(&fp_log).unwrap();
+    let udb_log_before = fs::read_to_string(&update_desktop_db_log).unwrap();
 
-    // Corrupt wrapper permissions, one MIME default, and viewer.html.
+    // Corrupt wrapper permissions, desktop entry, one MIME default, and viewer.html.
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&desktop, "stale desktop\n").unwrap();
     fs::write(&mime_db, "model/stl=other.desktop\n").unwrap();
     fs::write(sushi_plugins.join("assets/viewer.html"), "stale").unwrap();
 
@@ -343,7 +386,7 @@ fn repairs_drift_in_exhibit_wrapper_mimes_and_sushi_assets() {
     assert_eq!(repair.entries[1].status, Status::Changed);
     assert_eq!(repair.entries[2].status, Status::Changed);
 
-    // Exhibit Flatpak did not need re-installing when only wrapper/MIMEs drifted.
+    // Exhibit Flatpak did not need re-installing when only wrapper/desktop/MIMEs drifted.
     let fp_log_after = fs::read_to_string(&fp_log).unwrap();
     assert!(
         !fp_log_after[fp_log_before.len()..].contains("install --user"),
@@ -354,6 +397,15 @@ fn repairs_drift_in_exhibit_wrapper_mimes_and_sushi_assets() {
         0
     );
     assert_eq!(
+        fs::read_to_string(&desktop).unwrap(),
+        render_exhibit_desktop_entry(&wrapper)
+    );
+    let udb_log_after = fs::read_to_string(&update_desktop_db_log).unwrap();
+    assert!(
+        udb_log_after.len() > udb_log_before.len(),
+        "update-desktop-database should run when desktop entry is repaired"
+    );
+    assert_eq!(
         fs::read_to_string(sushi_plugins.join("assets/viewer.html")).unwrap(),
         SUSHI_VIEWER_HTML
     );
@@ -361,6 +413,11 @@ fn repairs_drift_in_exhibit_wrapper_mimes_and_sushi_assets() {
         prefs.read(VIEWER_3D_SCHEMA, "exhibit").unwrap(),
         Some(Value::Bool(true))
     );
+
+    // Subsequent apply is Unchanged.
+    let third = apply(&mut prefs, VIEWER_SETTINGS, Mode::Apply);
+    assert!(!third.has_failures());
+    assert!(third.entries.iter().all(|e| e.status == Status::Unchanged));
 }
 
 #[test]
@@ -376,7 +433,9 @@ fn skips_gracefully_when_prerequisites_are_absent() {
         dir.0.join("no-dnf"),
         dir.0.join("no-flatpak"),
         dir.0.join("no-xdg-mime"),
+        dir.0.join("no-update-desktop-database"),
         dir.0.join("bin/exhibit"),
+        dir.0.join("applications").join(EXHIBIT_DESKTOP_ID),
         dir.0.join("no-sushi"),
         dir.0.join("sushi/plugins-1"),
     );
@@ -403,7 +462,9 @@ fn skips_gracefully_when_prerequisites_are_absent() {
         dir.0.join("no-dnf"),
         dir.0.join("no-flatpak"),
         dir.0.join("no-xdg-mime"),
+        dir.0.join("no-update-desktop-database"),
         dir.0.join("bin/exhibit"),
+        dir.0.join("applications").join(EXHIBIT_DESKTOP_ID),
         dir.0.join("no-sushi"),
         dir.0.join("sushi/plugins-1"),
     );

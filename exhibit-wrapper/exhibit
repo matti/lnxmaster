@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Exhibit Flatpak launcher with transparent 3MF Production Extension flattening.
+
+Exhibit's bundled Assimp 6.0.2 cannot resolve 3MF Production Extension p:path
+references into external 3D/Objects/*.model parts (used by Bambu Studio and
+OrcaSlicer .gcode.3mf files). When such a 3MF file is opened, this wrapper
+flattens referenced external resources into a cached Core 3MF archive before
+forwarding the path to Flatpak Exhibit. Plain 3MF files and all other formats
+are forwarded untouched.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import os
+import posixpath
+import shutil
+import sys
+import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
+
+EXHIBIT_APP_ID = "io.github.nokse22.Exhibit"
+CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
+MAT_NS = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02"
+MODEL_REL_TYPE = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
+MAX_CACHE_ENTRIES = 32
+
+CONTENT_TYPES_XML = (
+    b'<?xml version="1.0" encoding="UTF-8"?>\n'
+    b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+    b' <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
+    b' <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
+    b"</Types>\n"
+)
+
+ROOT_RELS_XML = (
+    b'<?xml version="1.0" encoding="UTF-8"?>\n'
+    b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+    b' <Relationship Target="/3D/3dmodel.model" Id="rel-1"'
+    b' Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+    b"</Relationships>\n"
+)
+
+
+def _norm_zip_path(name: str) -> str:
+    return posixpath.normpath(name.replace("\\", "/").lstrip("/")).lstrip("/").lower()
+
+
+def _resolve_zip_path(base_model_norm: str, target: str) -> str:
+    cleaned = target.replace("\\", "/")
+    if cleaned.startswith("/"):
+        return _norm_zip_path(cleaned)
+    base_dir = posixpath.dirname(base_model_norm)
+    joined = posixpath.join(base_dir, cleaned) if base_dir else cleaned
+    return _norm_zip_path(joined)
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _get_path_attr(elem: ET.Element) -> tuple[str | None, str | None]:
+    prod_key = f"{{{PROD_NS}}}path"
+    if prod_key in elem.attrib:
+        return prod_key, elem.attrib[prod_key]
+    for key, value in elem.attrib.items():
+        if _local_name(key) == "path":
+            return key, value
+    return None, None
+
+
+def _strip_prod_attrs(elem: ET.Element, recursive: bool = True) -> None:
+    prefix = f"{{{PROD_NS}}}"
+    targets = elem.iter() if recursive else (elem,)
+    for node in targets:
+        to_delete = [k for k in node.attrib if k.startswith(prefix)]
+        for key in to_delete:
+            del node.attrib[key]
+
+
+def _find_primary_model(zf: zipfile.ZipFile, norm_map: dict[str, str]) -> str | None:
+    rels_key = norm_map.get("_rels/.rels")
+    if rels_key is not None:
+        try:
+            rels_root = ET.fromstring(zf.read(rels_key))
+            for rel in rels_root.iter():
+                if _local_name(rel.tag) != "Relationship":
+                    continue
+                if rel.attrib.get("Type") == MODEL_REL_TYPE:
+                    target = rel.attrib.get("Target", "")
+                    cand = _norm_zip_path(target)
+                    if cand in norm_map:
+                        return cand
+        except ET.ParseError:
+            pass
+
+    if "3d/3dmodel.model" in norm_map:
+        return "3d/3dmodel.model"
+
+    for norm_name in sorted(norm_map):
+        if norm_name.endswith(".model"):
+            return norm_name
+    return None
+
+
+def _has_external_path_refs(root: ET.Element) -> bool:
+    for elem in root.iter():
+        tag = _local_name(elem.tag)
+        if tag in ("component", "item"):
+            _, path_val = _get_path_attr(elem)
+            if path_val:
+                return True
+    return False
+
+
+def _cache_paths(src_path: str) -> tuple[str, str, str]:
+    cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache"
+    )
+    cache_root = os.path.join(cache_home, "exhibit-3mf")
+    st = os.stat(src_path)
+    digest_input = f"{src_path}\0{st.st_size}\0{st.st_mtime_ns}\0v1".encode("utf-8")
+    key = hashlib.sha256(digest_input).hexdigest()[:16]
+    cache_dir = os.path.join(cache_root, key)
+    cache_file = os.path.join(cache_dir, os.path.basename(src_path))
+    return cache_root, cache_dir, cache_file
+
+
+def _prune_cache(cache_root: str) -> None:
+    try:
+        entries = []
+        with os.scandir(cache_root) as it:
+            for entry in it:
+                if entry.is_dir(follow_symlinks=False):
+                    try:
+                        entries.append((entry.stat(follow_symlinks=False).st_mtime, entry.path))
+                    except OSError:
+                        pass
+        if len(entries) <= MAX_CACHE_ENTRIES:
+            return
+        entries.sort(key=lambda item: item[0], reverse=True)
+        for _, old_dir in entries[MAX_CACHE_ENTRIES:]:
+            shutil.rmtree(old_dir, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _index_model_resources(
+    root: ET.Element,
+) -> tuple[dict[str, ET.Element], dict[str, ET.Element]]:
+    objects_by_id: dict[str, ET.Element] = {}
+    other_by_id: dict[str, ET.Element] = {}
+    for child in root:
+        if _local_name(child.tag) != "resources":
+            continue
+        for res in child:
+            res_id = res.attrib.get("id")
+            if not res_id:
+                continue
+            if _local_name(res.tag) == "object":
+                objects_by_id[res_id] = res
+            else:
+                other_by_id[res_id] = res
+    return objects_by_id, other_by_id
+
+
+def _flatten_3mf(src_path: str) -> str:
+    with zipfile.ZipFile(src_path, "r") as zf:
+        norm_map = {_norm_zip_path(name): name for name in zf.namelist()}
+        main_norm = _find_primary_model(zf, norm_map)
+        if main_norm is None:
+            return src_path
+
+        main_root = ET.fromstring(zf.read(norm_map[main_norm]))
+        if not _has_external_path_refs(main_root):
+            return src_path
+
+        cache_root, cache_dir, cache_file = _cache_paths(src_path)
+        if os.path.isfile(cache_file):
+            try:
+                os.utime(cache_dir, None)
+            except OSError:
+                pass
+            return cache_file
+
+        ET.register_namespace("", CORE_NS)
+        ET.register_namespace("m", MAT_NS)
+
+        resources = None
+        build = None
+        for child in main_root:
+            name = _local_name(child.tag)
+            if name == "resources" and resources is None:
+                resources = child
+            elif name == "build" and build is None:
+                build = child
+
+        if resources is None:
+            resources = ET.Element(f"{{{CORE_NS}}}resources")
+            insert_idx = list(main_root).index(build) if build is not None else len(main_root)
+            main_root.insert(insert_idx, resources)
+
+        existing_ids: list[int] = []
+        for res in resources:
+            rid = res.attrib.get("id", "")
+            if rid.isdigit():
+                existing_ids.append(int(rid))
+        next_id = max(existing_ids, default=0) + 1
+
+        model_cache: dict[
+            str, tuple[dict[str, ET.Element], dict[str, ET.Element]]
+        ] = {}
+
+        def get_model_index(
+            model_norm: str,
+        ) -> tuple[dict[str, ET.Element], dict[str, ET.Element]]:
+            cached = model_cache.get(model_norm)
+            if cached is not None:
+                return cached
+            if model_norm == main_norm:
+                idx = _index_model_resources(main_root)
+            else:
+                zip_name = norm_map.get(model_norm)
+                if zip_name is None:
+                    idx = ({}, {})
+                else:
+                    ext_root = ET.fromstring(zf.read(zip_name))
+                    idx = _index_model_resources(ext_root)
+            model_cache[model_norm] = idx
+            return idx
+
+        imported_res: dict[tuple[str, str], str] = {}
+        visiting: set[tuple[str, str]] = set()
+        new_resources_prefix: list[ET.Element] = []
+
+        def alloc_id() -> str:
+            nonlocal next_id
+            val = str(next_id)
+            next_id += 1
+            return val
+
+        def import_material_resource(model_norm: str, orig_pid: str) -> str | None:
+            key = (model_norm, orig_pid)
+            if key in imported_res:
+                return imported_res[key]
+            _, other_by_id = get_model_index(model_norm)
+            res_elem = other_by_id.get(orig_pid)
+            if res_elem is None:
+                return None
+            res_copy = copy.deepcopy(res_elem)
+            _strip_prod_attrs(res_copy, recursive=True)
+            new_id = alloc_id()
+            res_copy.attrib["id"] = new_id
+            new_resources_prefix.append(res_copy)
+            imported_res[key] = new_id
+            return new_id
+
+        def import_object(model_norm: str, orig_oid: str) -> str | None:
+            key = (model_norm, orig_oid)
+            if key in imported_res:
+                return imported_res[key]
+            if key in visiting:
+                return None
+
+            objects_by_id, _ = get_model_index(model_norm)
+            obj_elem = objects_by_id.get(orig_oid)
+            if obj_elem is None:
+                return None
+
+            visiting.add(key)
+            obj_copy = copy.deepcopy(obj_elem)
+
+            if "pid" in obj_copy.attrib:
+                new_pid = import_material_resource(model_norm, obj_copy.attrib["pid"])
+                if new_pid is not None:
+                    obj_copy.attrib["pid"] = new_pid
+
+            for elem in obj_copy.iter():
+                tag = _local_name(elem.tag)
+                if tag == "triangle" and "pid" in elem.attrib:
+                    new_pid = import_material_resource(model_norm, elem.attrib["pid"])
+                    if new_pid is not None:
+                        elem.attrib["pid"] = new_pid
+                elif tag == "component":
+                    path_key, comp_path = _get_path_attr(elem)
+                    child_model = (
+                        _resolve_zip_path(model_norm, comp_path)
+                        if comp_path
+                        else model_norm
+                    )
+                    child_oid = elem.attrib.get("objectid")
+                    if child_oid:
+                        child_new_id = import_object(child_model, child_oid)
+                        if child_new_id is not None:
+                            elem.attrib["objectid"] = child_new_id
+                    if path_key is not None:
+                        del elem.attrib[path_key]
+
+            _strip_prod_attrs(obj_copy, recursive=True)
+            new_id = alloc_id()
+            obj_copy.attrib["id"] = new_id
+            new_resources_prefix.append(obj_copy)
+            visiting.discard(key)
+            imported_res[key] = new_id
+            return new_id
+
+        for res in list(resources):
+            if _local_name(res.tag) == "object":
+                for elem in res.iter():
+                    if _local_name(elem.tag) == "component":
+                        path_key, comp_path = _get_path_attr(elem)
+                        if comp_path:
+                            child_model = _resolve_zip_path(main_norm, comp_path)
+                            child_oid = elem.attrib.get("objectid")
+                            if child_oid:
+                                new_oid = import_object(child_model, child_oid)
+                                if new_oid is not None:
+                                    elem.attrib["objectid"] = new_oid
+                        if path_key is not None:
+                            del elem.attrib[path_key]
+            _strip_prod_attrs(res, recursive=True)
+
+        _strip_prod_attrs(resources, recursive=False)
+        resources[:0] = new_resources_prefix
+
+        if build is not None:
+            _strip_prod_attrs(build, recursive=False)
+            for item in build:
+                if _local_name(item.tag) == "item":
+                    path_key, item_path = _get_path_attr(item)
+                    if item_path:
+                        child_model = _resolve_zip_path(main_norm, item_path)
+                        child_oid = item.attrib.get("objectid")
+                        if child_oid:
+                            new_oid = import_object(child_model, child_oid)
+                            if new_oid is not None:
+                                item.attrib["objectid"] = new_oid
+                    if path_key is not None:
+                        del item.attrib[path_key]
+                _strip_prod_attrs(item, recursive=True)
+
+        _strip_prod_attrs(main_root, recursive=False)
+        req_ext = main_root.attrib.get("requiredextensions")
+        if req_ext is not None:
+            remaining = [ext for ext in req_ext.split() if ext != "p"]
+            if remaining:
+                main_root.attrib["requiredextensions"] = " ".join(remaining)
+            else:
+                del main_root.attrib["requiredextensions"]
+
+        model_xml = ET.tostring(main_root, encoding="utf-8", xml_declaration=True)
+
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp_file = f"{cache_file}.tmp.{os.getpid()}"
+        try:
+            with zipfile.ZipFile(
+                tmp_file, "w", compression=zipfile.ZIP_STORED
+            ) as out_zf:
+                out_zf.writestr("[Content_Types].xml", CONTENT_TYPES_XML)
+                out_zf.writestr("_rels/.rels", ROOT_RELS_XML)
+                out_zf.writestr("3D/3dmodel.model", model_xml)
+            os.replace(tmp_file, cache_file)
+        finally:
+            if os.path.exists(tmp_file):
+                try:
+                    os.unlink(tmp_file)
+                except OSError:
+                    pass
+
+        _prune_cache(cache_root)
+        return cache_file
+
+
+def maybe_flatten_3mf(src_path: str) -> str:
+    try:
+        return _flatten_3mf(src_path)
+    except Exception:
+        return src_path
+
+
+def _uri_to_local_path(arg: str) -> str | None:
+    if not arg.startswith("file://"):
+        return None
+    parsed = urllib.parse.urlparse(arg)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+        return None
+    return urllib.parse.unquote(parsed.path)
+
+
+def resolve_arg(arg: str) -> tuple[str, bool]:
+    local = _uri_to_local_path(arg)
+    candidate = local if local is not None else arg
+    if os.path.exists(candidate):
+        real = os.path.realpath(candidate)
+        if real.lower().endswith(".3mf"):
+            real = maybe_flatten_3mf(real)
+        return real, True
+    return arg, False
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        os.execvp("flatpak", ["flatpak", "run", EXHIBIT_APP_ID])
+
+    if argv[0] == "--resolve-only":
+        for arg in argv[1:]:
+            resolved, _ = resolve_arg(arg)
+            print(resolved)
+        return 0
+
+    forwarded: list[str] = []
+    for arg in argv:
+        resolved, is_file = resolve_arg(arg)
+        if is_file:
+            forwarded.extend(("@@", resolved, "@@"))
+        else:
+            forwarded.append(arg)
+
+    os.execvp(
+        "flatpak",
+        ["flatpak", "run", "--file-forwarding", EXHIBIT_APP_ID, *forwarded],
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
