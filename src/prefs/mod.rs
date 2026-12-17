@@ -5,6 +5,7 @@
 
 pub mod display;
 pub mod fedora_codecs;
+pub mod firefox;
 pub mod firewall;
 pub mod flatpak;
 pub mod groups;
@@ -23,6 +24,7 @@ pub mod viewer_3d;
 
 pub use display::Display;
 pub use fedora_codecs::FedoraCodecs;
+pub use firefox::Firefox;
 pub use firewall::Firewall;
 pub use flatpak::Flatpak;
 pub use groups::Groups;
@@ -39,9 +41,9 @@ pub use viewer_3d::Viewer3d;
 
 use crate::error::Result;
 use crate::settings::{
-    DISPLAY_SCHEMA, FEDORA_CODECS_SCHEMA, FIREWALL_SCHEMA, FLATPAK_SCHEMA, GROUPS_SCHEMA,
-    LOCAL_MAIL_SCHEMA, MODPROBE_SCHEMA, PAM_SCHEMA, STARTUP_SCHEMA, SYSCTL_SCHEMA, SYSTEMD_SCHEMA,
-    UDEV_SCHEMA, VCONSOLE_SCHEMA, VIEWER_3D_SCHEMA,
+    DISPLAY_SCHEMA, FEDORA_CODECS_SCHEMA, FIREFOX_SCHEMA, FIREWALL_SCHEMA, FLATPAK_SCHEMA,
+    GROUPS_SCHEMA, LOCAL_MAIL_SCHEMA, MODPROBE_SCHEMA, PAM_SCHEMA, STARTUP_SCHEMA, SYSCTL_SCHEMA,
+    SYSTEMD_SCHEMA, UDEV_SCHEMA, VCONSOLE_SCHEMA, VIEWER_3D_SCHEMA,
 };
 use crate::value::Value;
 
@@ -76,6 +78,7 @@ pub struct SystemPrefs {
     pam: Pam,
     local_mail: LocalMail,
     viewer_3d: Viewer3d,
+    firefox: Firefox,
 }
 
 impl SystemPrefs {
@@ -96,6 +99,7 @@ impl SystemPrefs {
             pam: Pam::new(),
             local_mail: LocalMail::new(),
             viewer_3d: Viewer3d::new(),
+            firefox: Firefox::new(),
         }
     }
 
@@ -116,6 +120,7 @@ impl SystemPrefs {
         pam: Pam,
         local_mail: LocalMail,
         viewer_3d: Viewer3d,
+        firefox: Firefox,
     ) -> Self {
         Self {
             gsettings,
@@ -133,6 +138,7 @@ impl SystemPrefs {
             pam,
             local_mail,
             viewer_3d,
+            firefox,
         }
     }
 }
@@ -154,6 +160,7 @@ impl Prefs for SystemPrefs {
             PAM_SCHEMA => self.pam.skip_reason(schema, key),
             LOCAL_MAIL_SCHEMA => self.local_mail.skip_reason(schema, key),
             VIEWER_3D_SCHEMA => self.viewer_3d.skip_reason(schema, key),
+            FIREFOX_SCHEMA => self.firefox.skip_reason(schema, key),
             _ => self.gsettings.skip_reason(schema, key),
         }
     }
@@ -174,6 +181,7 @@ impl Prefs for SystemPrefs {
             PAM_SCHEMA => self.pam.read(schema, key),
             LOCAL_MAIL_SCHEMA => self.local_mail.read(schema, key),
             VIEWER_3D_SCHEMA => self.viewer_3d.read(schema, key),
+            FIREFOX_SCHEMA => self.firefox.read(schema, key),
             _ => self.gsettings.read(schema, key),
         }
     }
@@ -194,6 +202,7 @@ impl Prefs for SystemPrefs {
             PAM_SCHEMA => self.pam.write(schema, key, value),
             LOCAL_MAIL_SCHEMA => self.local_mail.write(schema, key, value),
             VIEWER_3D_SCHEMA => self.viewer_3d.write(schema, key, value),
+            FIREFOX_SCHEMA => self.firefox.write(schema, key, value),
             _ => self.gsettings.write(schema, key, value),
         }
     }

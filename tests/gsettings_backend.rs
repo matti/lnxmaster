@@ -3,8 +3,8 @@
 
 use lnxmaster::apply::{Mode, Status, apply};
 use lnxmaster::prefs::{
-    Display, FedoraCodecs, Firewall, Flatpak, GSettings, Groups, LocalMail, Modprobe, Pam, Prefs,
-    Startup, Sysctl, SystemPrefs, Systemd, Udev, Vconsole, Viewer3d,
+    Display, FedoraCodecs, Firefox, Firewall, Flatpak, GSettings, Groups, LocalMail, Modprobe, Pam,
+    Prefs, Startup, Sysctl, SystemPrefs, Systemd, Udev, Vconsole, Viewer3d,
 };
 use lnxmaster::settings::{SETTINGS, SYSCTL_SCHEMA};
 use lnxmaster::value::Value;
@@ -147,6 +147,7 @@ fn system_backends_round_trip_and_idempotency() {
             dir.0.join("no-sushi"),
             dir.0.join("sushi-plugins"),
         ),
+        Firefox::with_test_env(vec![dir.0.join("no-firefox")], dir.0.join("no-python3")),
     );
 
     // Dry-run against fresh defaults reports changes without writing.

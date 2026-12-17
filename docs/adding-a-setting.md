@@ -35,7 +35,7 @@ Fields:
   for hardware-gated udev rules, `FIREWALL_SCHEMA` (`"firewall"`) for `firewalld`,
   `FLATPAK_SCHEMA` (`"flatpak"`) for Flatpak remotes, `FEDORA_CODECS_SCHEMA` (`"fedora-codecs"`)
   for Fedora multimedia codecs, `LOCAL_MAIL_SCHEMA` (`"local-mail"`) for local Unix mail,
-  `VIEWER_3D_SCHEMA` (`"3d-viewer"`) for 3D model viewers, or
+  `VIEWER_3D_SCHEMA` (`"3d-viewer"`) for 3D model viewers, `FIREFOX_SCHEMA` (`"firefox"`) for Firefox profile themes, or
   `STARTUP_SCHEMA` (`"startup"`) for login autostart apps and workspace placement.
 - `key`: key name inside that schema (or dotted sysctl key such as `fs.inotify.max_user_instances`).
 - `value`: `Bool`, `Int`, `Uint`, `Float`, `Str(Cow::Borrowed("..."))`, or

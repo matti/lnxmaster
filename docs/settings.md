@@ -230,6 +230,14 @@ Installs and wires up 3D CAD/mesh viewing and previewing across CLI, desktop, an
 | `exhibit` | `b` (bool) | `true` | Install Flathub `io.github.nokse22.Exhibit` (native GNOME GTK4/Libadwaita 3D viewer) as a user Flatpak, install the `~/.local/bin/exhibit` `--file-forwarding` wrapper (which transparently flattens Bambu Studio / OrcaSlicer 3MF Production Extension `p:path` `.gcode.3mf` and `.3mf` files into cached Core 3MF archives for Exhibit's Assimp 6.0.2), override `~/.local/share/applications/io.github.nokse22.Exhibit.desktop` to launch via `~/.local/bin/exhibit %U`, and register Exhibit as the default handler (`xdg-mime default`) for 3D model MIME types (excluding `text/plain`). |
 | `sushi-plugin` | `b` (bool) | `true` | When GNOME Sushi (`/usr/libexec/org.gnome.NautilusPreviewer`) is installed, install lnxmaster's user plugin in `~/.local/share/sushi/plugins-1/` (`f3d.js` + `assets/viewer.html`) for real-time WebGL 2.0 `Space` quick previews of `.stl`, `.3mf`, `.obj`, `.ply`, `.off`, and `.glb` (with headless `f3d` EGL fallback for `.step`/`.iges`/`.fbx` and other formats). |
 
+## Firefox (`firefox`)
+
+Discovers all Firefox profiles under `~/.config/mozilla/firefox` (or `~/.mozilla/firefox`) by reading `Profile Groups/*.sqlite` read-only (with `profiles.ini` fallback) and gives each profile a distinct, deterministic low-poly crystalline SVG header background (`chrome/lnxmaster-profile-theme.svg`), dark-toned URL bar/sidebar styling (`chrome/lnxmaster-profile-theme.css` imported from `chrome/userChrome.css`), and a pill-shaped uppercase typographic profile badge in the top toolbar (`Montserrat` bold + faceted diamond glyph), enabled via a managed block in `user.js` (`toolkit.legacyUserProfileCustomizations.stylesheets = true`). Running Firefox instances pick up the theme on their next restart without touching `prefs.js` or locking `Profile Groups/*.sqlite`.
+
+| Key | Type | Value | What and why |
+|---|---|---|---|
+| `profile-themes` | `b` (bool) | `true` | Install distinct faceted profile themes with toolbar profile badges for all Firefox profiles. |
+
 ## Verification on Fedora Linux 45 (Workstation Edition, GNOME Wayland), 2026-12
 
 Checked live on the workstation:

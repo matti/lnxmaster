@@ -60,6 +60,7 @@ pub const DISPLAY_SCHEMA: &str = "display";
 pub const PAM_SCHEMA: &str = "pam";
 pub const LOCAL_MAIL_SCHEMA: &str = "local-mail";
 pub const VIEWER_3D_SCHEMA: &str = "3d-viewer";
+pub const FIREFOX_SCHEMA: &str = "firefox";
 
 const KEYBOARD_SCHEMA: &str = "org.gnome.desktop.peripherals.keyboard";
 const TOUCHPAD_SCHEMA: &str = "org.gnome.desktop.peripherals.touchpad";
@@ -438,6 +439,22 @@ const fn viewer_3d(
     }
 }
 
+const fn firefox(
+    key: &'static str,
+    value: Value,
+    effect: Effect,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        schema: FIREFOX_SCHEMA,
+        key,
+        value,
+        matching: Match::Exact,
+        effect,
+        description,
+    }
+}
+
 use Effect::{Immediate, Reboot, RelaunchApps, Relogin};
 use Value::{Bool, Int, Str, StrArray, Uint};
 
@@ -620,6 +637,9 @@ pub const SETTINGS: &[Setting] = &[
     viewer_3d("f3d", Bool(true), Immediate, "Install native f3d 3D viewer and GNOME Files 3D thumbnailers"),
     viewer_3d("exhibit", Bool(true), Immediate, "Install Exhibit 3D viewer Flatpak, ~/.local/bin/exhibit wrapper, and 3D MIME defaults"),
     viewer_3d("sushi-plugin", Bool(true), Immediate, "Install WebGL 2.0 + f3d 3D preview plugin for GNOME Sushi (Files Space preview)"),
+
+    // Firefox: distinct low-poly profile themes and typographic toolbar profile badges across all profiles.
+    firefox("profile-themes", Bool(true), RelaunchApps, "Install distinct faceted profile themes with toolbar profile badges for all Firefox profiles"),
 ];
 
 #[cfg(test)]
@@ -998,5 +1018,16 @@ mod tests {
             assert_eq!(s.matching, Match::Exact);
             assert_eq!(s.effect, Immediate);
         }
+    }
+
+    #[test]
+    fn firefox_values_match_spec() {
+        let s = SETTINGS
+            .iter()
+            .find(|s| s.schema == FIREFOX_SCHEMA && s.key == "profile-themes")
+            .expect("missing firefox profile-themes setting");
+        assert_eq!(s.value, Bool(true));
+        assert_eq!(s.matching, Match::Exact);
+        assert_eq!(s.effect, RelaunchApps);
     }
 }
